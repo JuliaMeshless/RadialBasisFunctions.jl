@@ -73,7 +73,7 @@ import RadialBasisFunctions as RBF
                 @test S[i, i] == 1.0
             end
 
-            # Neumann rows keep the full k-entry stencil (only Dirichlet rows are padded)
+            # Neumann rows pass the boundary data through, exactly like Dirichlet rows
             bcs_neumann = [RBF.Dirichlet(), RBF.Neumann()]
             weights_neumann = RBF._build_weights(
                 RBF.Laplacian(), data_1d, data_1d, adjl_mixed, basis_phs,
@@ -83,7 +83,8 @@ import RadialBasisFunctions as RBF
             @test all(isfinite, parent(weights_neumann))
             Sn = sparse(weights_neumann)
             @test nnz(Sn[1, :]) == 1      # Dirichlet endpoint: identity row
-            @test nnz(Sn[5, :]) == k      # Neumann endpoint: full stencil
+            @test nnz(Sn[5, :]) == 1      # Neumann endpoint: identity row
+            @test nnz(Sn[3, :]) == k      # interior point: full stencil
         end
 
         @testset "Global to Boundary Index Mapping" begin

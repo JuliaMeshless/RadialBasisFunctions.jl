@@ -126,7 +126,9 @@ function _build_weights(
         device = device,
     )
 
-    return _combine_directional_weights(weights, v, Dim)
+    # Every Jacobian component carries the same boundary rows
+    combined = _combine_directional_weights(weights, v, Dim)
+    return _keep_boundary_rows(combined, first(weights), (; is_boundary))
 end
 
 # pretty printing

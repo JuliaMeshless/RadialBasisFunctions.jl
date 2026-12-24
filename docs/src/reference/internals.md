@@ -41,7 +41,7 @@ This document explains the architecture of the solve system, which builds stenci
 
     <!-- execution.jl -->
     <rect x="210" y="168" width="300" height="56" rx="8" fill="var(--vp-c-yellow-soft)" stroke="var(--vp-c-yellow-1)"/>
-    <text x="360" y="192" text-anchor="middle" fill="var(--vp-c-text-1)" font-family="var(--vp-font-family-mono)" font-size="13.5">build_weights_kernel</text>
+    <text x="360" y="192" text-anchor="middle" fill="var(--vp-c-text-1)" font-family="var(--vp-font-family-mono)" font-size="13.5">build_stencil_weights</text>
     <text x="360" y="210" text-anchor="middle" fill="var(--vp-c-text-2)" font-size="10.5">allocate ELL vals/idx · parallel kernel per point</text>
 
     <!-- assembly.jl -->
@@ -107,7 +107,7 @@ The system builds ELL-format weight matrices by computing stencil weights in par
 
 **Key steps:**
 1. **Route** — Operator calls `_build_weights`, which extracts data and applies the operator to the basis
-2. **Allocate** — `allocate_ell` creates one dense `k × N_eval` value matrix per operator component plus a shared `k × N_eval` `Int32` neighbor-index matrix (`build_weights_kernel` first rejects a ragged `adjl` with an `ArgumentError` — ELL storage requires a uniform stencil size)
+2. **Allocate** — `allocate_ell` creates one dense `k × N_eval` value matrix per operator component plus a shared `k × N_eval` `Int32` neighbor-index matrix (`build_stencil_weights` first rejects a ragged `adjl` with an `ArgumentError` — ELL storage requires a uniform stencil size)
 3. **Build A** — Construct the collocation matrix for each stencil's k-nearest neighbors
 4. **Build b** — Construct the RHS by applying the differential operator to the basis at the evaluation point
 5. **Solve** — Compute weights via `A \ b`
@@ -146,10 +146,9 @@ Contains all mathematical operations for building stencils. **No I/O, no paralle
 Handles memory management and parallel kernel execution via KernelAbstractions.jl.
 
 **Key functions:**
-- `build_weights_kernel(...)` — Main orchestrator: allocates, launches kernel, returns `StencilWeights`
-- `allocate_ell(TD, k, N_eval, num_ops)` — Allocates the dense `k × N_eval` value matrices and the shared `Int32` index matrix
-- `launch_kernel!(...)` — Dispatches parallel kernel over batches
-- `@kernel weight_kernel(...)` — Per-batch kernel that builds weights for each evaluation point, writing each stencil's column via `fill_entries!` (or `fill_dirichlet_column!` for Dirichlet identity rows)
+- `build_stencil_weights(...)` — Main orchestrator: allocates, runs a threaded loop over chunks of stencils, returns `StencilWeights`
+- `allocate_ell(backend, TD, k, N_eval, num_ops)` — Allocates the dense `k × N_eval` value matrices and the shared `Int32` index matrix
+- `_build_chunk!(...)` — Builds a contiguous range of stencils with one set of scratch arrays, writing each column via `fill_entries!` (or `fill_identity_column!` for boundary nodes)
 - `_assemble_weights(vals_list, idx, N_data, num_ops)` — Wraps the filled buffers into `StencilWeights`
 
 **When to modify:** Improving parallelism, changing batch strategy, or optimizing memory allocation.
@@ -163,7 +162,7 @@ Public-facing entry points that operators call to build weights.
 **Key functions:**
 - `_build_weights(ℒ, op)` — Entry from operator, extracts configuration
 - `_build_weights(ℒ, data, eval_points, adjl, basis)` — Applies operator to basis
-- `_build_weights(...; batch_size, device)` — Routes to kernel execution
+- `_build_weights(...; centered, device)` — Routes to the stencil solves
 
 **When to modify:** Adding new operator entry points or changing routing logic.
 
@@ -195,7 +194,7 @@ The built weights are stored stencil-wise in `StencilWeights` — since v0.8 a t
 
 **Evaluation is a gather, not a sparse matvec.** Applying an operator runs $y_i = \sum_{l=1}^{k} \texttt{vals}[l,i] \cdot x[\texttt{idx}[l,i]]$ — one dense length-k dot product per evaluation point, embarrassingly parallel over rows. On CPU this is a `Threads.@threads` loop with `@simd` inner dot products; on GPU backends (an operator moved to device via Adapt, e.g. `cu(op)` — values and index structure adapt together) it is a KernelAbstractions kernel. Measured against the old `SparseMatrixCSC` matvec this is roughly 7.6× faster at N = 100k, k = 50 with 13 threads, and about 1.5× faster serially (issue #156). The adjoint apply `W' * x` (also the AD pullbacks' input-cotangent path) gathers through a precomputed transpose map (`EllSparse.TransposeMap`, a counting-sorted per-column adjacency built once at construction): one work item per column with a fixed summation order — deterministic under any thread count, no atomics, and the same kernel runs on GPU backends.
 
-**Dirichlet columns are padded.** A Dirichlet boundary row is written by `fill_dirichlet_column!` as weight 1 at slot 1 and zero pads in the remaining slots, with every slot carrying the evaluation point's own index (in-bounds by construction). Converting with `sparse(W)` combines duplicate indices, so these padded columns collapse to single-entry identity rows — exactly what the previous sparse storage produced.
+**Boundary columns are padded.** The identity row of a boundary node is written by `fill_identity_column!` as weight 1 at slot 1 and zero pads in the remaining slots, with every slot carrying the evaluation point's own index (in-bounds by construction). Converting with `sparse(W)` combines duplicate indices, so these padded columns collapse to single-entry identity rows — exactly what the previous sparse storage produced.
 
 **Sparse conversion is the assembly path.** `sparse(op)` / `SparseMatrixCSC(op)` convert an operator's weights to `SparseMatrixCSC` (a tuple of them for gradient-family operators); this is the supported path for global system assembly and implicit solves (`sparse(op) \ rhs`). `weights(op)` returns the `StencilWeights` themselves. One exception: `VirtualPartial` operators still use `SparseMatrixCSC` weights internally, since they combine the union sparsity of two stencil sets.
 

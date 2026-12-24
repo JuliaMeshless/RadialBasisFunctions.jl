@@ -219,10 +219,7 @@ _leading_op(s::ScaledOperator) = _leading_op(s.op)
 _leading_op(s::SumOperator) = _leading_op(first(s.ops))
 
 function _rewrap_leading(op::RadialBasisOperator)
-    return RadialBasisOperator(
-        _leading_op(op.ℒ), op.weights, op.data, op.eval_points, op.adjl, op.basis,
-        is_cache_valid(op); device = op.device,
-    )
+    return _with_weights(op, op.weights; ℒ = _leading_op(op.ℒ))
 end
 
 function _eval_op(op::RadialBasisOperator{<:SumOperator{0}}, x::AbstractMatrix)
@@ -249,10 +246,7 @@ for op in (:+, :-)
         !is_cache_valid(op2) && update_weights!(op2)
         ℒ = Base.$op(op1.ℒ, op2.ℒ)
         new_weights = _combine_weights(Base.$op, op1.weights, op2.weights)
-        return RadialBasisOperator(
-            ℒ, new_weights, op1.data, op1.eval_points, op1.adjl, op1.basis, true;
-            device = op1.device,
-        )
+        return _with_weights(op1, _keep_boundary_rows(new_weights, op1.weights, op1.hermite); ℒ = ℒ)
     end
 end
 
@@ -282,14 +276,25 @@ associativity.
 """
 function Base.:*(α::Number, op::RadialBasisOperator)
     !is_cache_valid(op) && update_weights!(op)
-    return RadialBasisOperator(
-        α * op.ℒ, _scale_weights(α, op.weights), op.data, op.eval_points, op.adjl,
-        op.basis, true; device = op.device,
-    )
+    new_weights = _scale_weights(α, op.weights)
+    return _with_weights(op, _keep_boundary_rows(new_weights, op.weights, op.hermite); ℒ = α * op.ℒ)
 end
 Base.:*(op::RadialBasisOperator, α::Number) = α * op
 Base.:/(op::RadialBasisOperator, α::Number) = inv(α) * op
 Base.:-(op::RadialBasisOperator) = -1 * op
+
+# Boundary rows of a Hermite operator pass the boundary data through and are not part of the
+# operator being scaled or summed, so combined weights take them unchanged from `old`. Row
+# scaling keeps this independent of the storage layout and device.
+_keep_boundary_rows(new, old, ::Nothing) = new
+_keep_boundary_rows(new::Tuple, old::Tuple, hermite::NamedTuple) =
+    map((n, o) -> _keep_boundary_rows(n, o, hermite), new, old)
+function _keep_boundary_rows(new, old, hermite::NamedTuple)
+    T = eltype(old)
+    backend = KernelAbstractions.get_backend(old)
+    rows(f) = Diagonal(Adapt.adapt(backend, map(f, collect(Bool, hermite.is_boundary))))
+    return rows(b -> T(!b)) * new + rows(b -> T(b)) * old
+end
 
 _scale_weights(α, w) = α * w
 _scale_weights(α, w::Tuple) = map(wᵢ -> α * wᵢ, w)
@@ -300,9 +305,15 @@ function _check_compatible(op1::RadialBasisOperator, op2::RadialBasisOperator)
             ArgumentError("Can not add operators that were not built with the same data.")
         )
     end
-    return if op1.adjl != op2.adjl
+    if op1.adjl != op2.adjl
         throw(ArgumentError("Can not add operators that do not have the same stencils."))
     end
+    if op1.hermite != op2.hermite
+        throw(
+            ArgumentError("Can not add operators built with different `hermite` boundary data.")
+        )
+    end
+    return nothing
 end
 
 _combine_weights(op, w1, w2) = op(w1, w2)

@@ -30,35 +30,6 @@ function _rbf_rhs(ℒrbf, eval_point, data::HermiteStencilData, i)
     )
 end
 
-# Compute monomial RHS - dispatch on data type
-_mono_rhs!(bmono, ℒmon, mon, eval_point, data::AbstractVector, k) = ℒmon(bmono, eval_point)
-function _mono_rhs!(bmono, ℒmon, mon, eval_point, data::HermiteStencilData, k)
-    eval_idx = data.eval_local_idx[]
-    if eval_idx == 0
-        # Fallback scan for callers that bypass update_hermite_stencil_data!
-        for i in 1:k
-            if data.data[i] == eval_point
-                eval_idx = i
-                break
-            end
-        end
-        eval_idx == 0 &&
-            throw(ArgumentError("evaluation point not found in stencil data"))
-    end
-    @assert !is_dirichlet(data.boundary_conditions[eval_idx]) "Dirichlet eval nodes handled at higher level"
-    return hermite_mono_rhs!(
-        bmono,
-        ℒmon,
-        mon,
-        eval_point,
-        data.is_boundary[eval_idx],
-        data.boundary_conditions[eval_idx],
-        data.normals[eval_idx],
-        data.poly_workspace,
-        data.normal_workspace,
-    )
-end
-
 # ============================================================================
 # Collocation Matrix Construction
 # ============================================================================
@@ -123,7 +94,9 @@ end
     _build_rhs!(b, ℒrbf, ℒmon, data, eval_point, basis, mon, k)
 
 Build RHS vector for single operator. Works for both interior stencils (AbstractVector)
-and Hermite stencils (HermiteStencilData) via dispatch helpers.
+and Hermite stencils (HermiteStencilData) via dispatch helpers. The
+polynomial section is ℒp at the evaluation point in both cases: boundary nodes never reach
+this solve (see [`classify_stencil`](@ref)), so no boundary operator applies to it.
 """
 function _build_rhs!(
         b::AbstractVector,
@@ -143,7 +116,7 @@ function _build_rhs!(
     # Polynomial section - dispatches on data type
     if basis.poly_deg > -1
         bmono = view(b, (k + 1):length(b))
-        _mono_rhs!(bmono, ℒmon, mon, eval_point, data, k)
+        ℒmon(bmono, eval_point)
     end
 
     return nothing
@@ -178,7 +151,7 @@ function _build_rhs!(
     if basis.poly_deg > -1
         for (j, ℒ_op) in enumerate(ℒmon)
             bmono = view(b, (k + 1):size(b, 1), j)
-            _mono_rhs!(bmono, ℒ_op, mon, eval_point, data, k)
+            ℒ_op(bmono, eval_point)
         end
     end
 
@@ -453,63 +426,4 @@ Apply boundary conditions to RBF operator evaluation.
         return α(bc) * ℒrbf(eval_point, data_point) +
             β(bc) * ℒrbf(eval_point, data_point, normal)
     end
-end
-
-"""
-    hermite_mono_rhs!(bmono, ℒmon, mon, eval_point, is_bound, bc, normal,
-                      workspace, normal_workspace)
-
-Apply boundary conditions to monomial operator evaluation.
-Dispatches based on boundary point type for type stability.
-"""
-@inline function hermite_mono_rhs!(
-        bmono::AbstractVector,
-        ℒmon,
-        mon::MonomialBasis,
-        eval_point,
-        is_bound::Bool,
-        bc::BoundaryCondition,
-        normal,
-        workspace::AbstractVector,
-        normal_workspace::AbstractVector,
-    )
-    pt = point_type(is_bound, bc)
-    return hermite_mono_rhs_dispatch!(
-        bmono, pt, ℒmon, mon, eval_point, bc, normal, workspace, normal_workspace
-    )
-end
-
-# Interior/Dirichlet: apply operator to standard monomial basis
-function hermite_mono_rhs_dispatch!(
-        bmono,
-        ::Union{InteriorPoint, DirichletPoint},
-        ℒmon,
-        mon,
-        eval_point,
-        bc,
-        normal,
-        workspace,
-        normal_workspace,
-    )
-    ℒmon(bmono, eval_point)
-    return nothing
-end
-
-# NeumannRobin: α*ℒ(P) + β*ℒ(∂ₙP) using pre-allocated workspace
-function hermite_mono_rhs_dispatch!(
-        bmono, ::NeumannRobinPoint, ℒmon, mon::MonomialBasis, eval_point, bc, normal,
-        workspace, normal_workspace,
-    )
-    # Compute P(eval_point) into bmono
-    mon(bmono, eval_point)
-
-    # Compute ∂ₙP(eval_point) into workspace
-    ∂_normal!(workspace, normal_workspace, mon, normal, eval_point)
-
-    # Combine: bmono = α*P + β*∂ₙP
-    α_val, β_val = α(bc), β(bc)
-    @inbounds for idx in eachindex(bmono)
-        bmono[idx] = α_val * bmono[idx] + β_val * workspace[idx]
-    end
-    return nothing
 end

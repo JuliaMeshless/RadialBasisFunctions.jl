@@ -55,8 +55,6 @@ Fields:
 - `normals`: Normal vectors (zero for interior points)
 - `poly_workspace`: Pre-allocated buffer for polynomial operations (avoids allocations in hot path)
 - `normal_workspace`: Pre-allocated scratch for in-place normal-derivative evaluation
-- `eval_local_idx`: Local index of the evaluation point among the stencil points
-  (set by `update_hermite_stencil_data!`; 0 when absent/unset)
 
 Note: For interior points (is_boundary[i] == false), boundary_conditions[i]
 and normals[i] contain sentinel values and should not be accessed.
@@ -68,7 +66,6 @@ struct HermiteStencilData{T <: Real}
     normals::Vector{Vector{T}}
     poly_workspace::Vector{T}  # Pre-allocated buffer for polynomial operations
     normal_workspace::Vector{T}  # Scratch for in-place normal-derivative evaluation
-    eval_local_idx::Base.RefValue{Int}
 
     function HermiteStencilData(
             data::AbstractVector{<:AbstractVector{T}},
@@ -99,7 +96,7 @@ struct HermiteStencilData{T <: Real}
 
         return new{T}(
             data_vectors, is_boundary, boundary_conditions, normals_vectors,
-            poly_workspace, Vector{T}(undef, length(poly_workspace)), Ref(0),
+            poly_workspace, Vector{T}(undef, length(poly_workspace)),
         )
     end
 end
@@ -119,14 +116,10 @@ end
 """
     update_hermite_stencil_data!(hermite_data, global_data, neighbors,
                                  is_boundary, boundary_conditions, normals,
-                                 global_to_boundary[, eval_point])
+                                 global_to_boundary)
 
 Populate local Hermite stencil data from global arrays.
 Used within kernels to extract boundary info for specific neighborhoods.
-
-When `eval_point` is given, caches its local index (first stencil point equal by
-value, 0 if absent) in `hermite_data.eval_local_idx` so RHS assembly avoids a
-per-operator search.
 """
 function update_hermite_stencil_data!(
         hermite_data::HermiteStencilData{T},
@@ -136,20 +129,13 @@ function update_hermite_stencil_data!(
         boundary_conditions::Vector{BoundaryCondition{T}},
         normals::AbstractVector{<:AbstractVector{T}},
         global_to_boundary::Vector{Int},
-        eval_point = nothing,
     ) where {T}
     k = length(neighbors)
-    hermite_data.eval_local_idx[] = 0
 
     @inbounds for local_idx in 1:k
         global_idx = neighbors[local_idx]
         hermite_data.data[local_idx] .= global_data[global_idx]
         hermite_data.is_boundary[local_idx] = is_boundary[global_idx]
-
-        if eval_point !== nothing && hermite_data.eval_local_idx[] == 0 &&
-                global_data[global_idx] == eval_point
-            hermite_data.eval_local_idx[] = local_idx
-        end
 
         if is_boundary[global_idx]
             boundary_idx = global_to_boundary[global_idx]
@@ -201,8 +187,8 @@ end
 """Trait types for stencil classification"""
 abstract type StencilType end
 struct InteriorStencil <: StencilType end  # All neighbors are interior
-struct DirichletStencil <: StencilType end  # Eval point is Dirichlet BC
-struct HermiteStencil <: StencilType end    # Mixed interior/boundary
+struct BoundaryStencil <: StencilType end   # Eval point is a boundary node
+struct HermiteStencil <: StencilType end    # Interior eval point with boundary neighbors
 
 """Early-exit scan; avoids materializing `is_boundary[neighbors]` per stencil."""
 @inline function _any_boundary(is_boundary, neighbors)
@@ -213,42 +199,19 @@ struct HermiteStencil <: StencilType end    # Mixed interior/boundary
 end
 
 """
-    classify_stencil(is_boundary, boundary_conditions, eval_idx,
-                    neighbors, global_to_boundary)
+    classify_stencil(is_boundary, eval_idx, neighbors)
 
-Classify stencil type for dispatch in kernel execution.
+Classify the stencil of evaluation point `eval_idx`.
+
+A boundary node gets a `BoundaryStencil` whatever its condition. The operator input holds
+the boundary data `g = αu + β∂ₙu` there, and the row passes it through unchanged, so an
+assembled system imposes the condition by putting `g` on the right-hand side.
 """
 function classify_stencil(
-        is_boundary::Vector{Bool},
-        boundary_conditions::Vector{BoundaryCondition{T}},
-        eval_idx::Int,
-        neighbors::Vector{Int},
-        global_to_boundary::Vector{Int},
-    ) where {T}
-    if !_any_boundary(is_boundary, neighbors)
-        return InteriorStencil()
-    elseif is_boundary[eval_idx] &&
-            is_dirichlet(boundary_conditions[global_to_boundary[eval_idx]])
-        return DirichletStencil()
-    else
-        return HermiteStencil()
-    end
-end
-
-# Convenience wrapper for BoundaryData
-function classify_stencil(
-        boundary_data::BoundaryData,
-        eval_idx::Int,
-        neighbors::Vector{Int},
-        global_to_boundary::Vector{Int},
+        is_boundary::Vector{Bool}, eval_idx::Int, neighbors::AbstractVector{Int}
     )
-    return classify_stencil(
-        boundary_data.is_boundary,
-        boundary_data.boundary_conditions,
-        eval_idx,
-        neighbors,
-        global_to_boundary,
-    )
+    is_boundary[eval_idx] && return BoundaryStencil()
+    return _any_boundary(is_boundary, neighbors) ? HermiteStencil() : InteriorStencil()
 end
 
 # ============================================================================

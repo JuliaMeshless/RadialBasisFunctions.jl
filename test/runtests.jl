@@ -160,6 +160,10 @@ end
     include("hermite.jl")
 end
 
+@safetestset "Hermite - Convergence and Boundary Rows" begin
+    include("hermite_convergence.jl")
+end
+
 @safetestset "Solve Tests" begin
     include("solve/collocation_matrix.jl")
     include("solve/rhs_vector.jl")

@@ -21,8 +21,15 @@ Breaking release: operator weights moved from `SparseMatrixCSC` to stencil-wise 
 - **Unsolvable stencils throw instead of returning numbers.** A stencil with fewer points than polynomial terms throws an `ArgumentError`, and a singular or near-singular one throws the new `StencilError`, which names the evaluation point and its neighbors. Previously these surfaced as a `SingularException` at best, and usually as silently wrong weights. `Interpolator` likewise rejects too few points and duplicates.
 - **Points must be floating-point static vectors**, with an error that says so.
 
+- **Neumann and Robin rows of a Hermite operator return the boundary data**, as Dirichlet rows already did. They previously mixed the operator with the boundary condition and approximated neither, which spoiled assembled solves.
+
 ### Fixed
 
+- `update_weights!` on a Hermite operator keeps its boundary conditions ([#149]).
+- Scaling, adding or taking `directional` of Hermite operators no longer alters the boundary rows; `L - P` used to zero them.
+- Neumann and Robin conditions work with `IMQ` and `Gaussian` ([#136]), and with every built-in operator, including `Identity` (Helmholtz), `mixed_partial` and `hessian`.
+- Boundary nodes that share a location no longer pick up each other's condition.
+- `Dirichlet()` and friends no longer need an explicit element type for `Float32` points.
 - Accuracy no longer degrades away from the origin: stencils are solved in coordinates relative to their evaluation point. A Laplacian on UTM-sized coordinates was off by order one.
 - `laplacian` with `PHS(1)` returned garbage (weights near 1e18); it now matches the sum of its second partials.
 - `poly_deg = -1` works, as documented.
@@ -40,6 +47,8 @@ Breaking release: operator weights moved from `SparseMatrixCSC` to stencil-wise 
 
 [#88]: https://github.com/JuliaMeshless/RadialBasisFunctions.jl/issues/88
 [#156]: https://github.com/JuliaMeshless/RadialBasisFunctions.jl/issues/156
+[#149]: https://github.com/JuliaMeshless/RadialBasisFunctions.jl/issues/149
+[#136]: https://github.com/JuliaMeshless/RadialBasisFunctions.jl/issues/136
 
 ## [0.7.1] — 2026-08-11
 

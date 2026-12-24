@@ -32,7 +32,7 @@ include("solve/types.jl")
 export BoundaryCondition, Internal
 export α, β, is_dirichlet, is_neumann, is_robin, is_internal
 export HermiteStencilData, update_hermite_stencil_data!
-export InteriorStencil, DirichletStencil, HermiteStencil
+export InteriorStencil, BoundaryStencil, HermiteStencil
 export classify_stencil
 
 include("solve/assembly.jl")
