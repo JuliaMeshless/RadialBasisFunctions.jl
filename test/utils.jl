@@ -82,24 +82,11 @@ end
     neumann = (is_boundary = is_boundary, bc = [Neumann(), Neumann()], normals = normals)
     dirichlet = (is_boundary = is_boundary, bc = [Dirichlet(), Dirichlet()], normals = normals)
 
-    # Neumann/Robin BCs need the 3-arg normal form — only PHS implements it (issue #136)
-    @test_throws ArgumentError RadialBasisOperator(
-        Laplacian(), data; basis = IMQ(1.0; poly_deg = 2), hermite = neumann
-    )
-    @test_throws ArgumentError RadialBasisOperator(
-        Laplacian(), data; basis = Gaussian(1.0; poly_deg = 2), hermite = neumann
-    )
-    robin = (is_boundary = is_boundary, bc = [Robin(1.0, 1.0), Robin(1.0, 1.0)], normals = normals)
-    @test_throws ArgumentError RadialBasisOperator(
-        Laplacian(), data; basis = IMQ(1.0; poly_deg = 2), hermite = robin
-    )
+    # A custom action without the three-argument normal form is rejected with a clear error
+    laplacian_only(b) = b isa MonomialBasis ? RBF.∇²(b) : ((x, xᵢ) -> RBF.∇²(b)(x, xᵢ))
+    @test_throws "three-argument" custom(data, laplacian_only; hermite = neumann)
 
-    # Tuple-valued actions (gradient family) route through the same guard
-    @test_throws ArgumentError RadialBasisOperator(
-        Jacobian{2}(), data; basis = IMQ(1.0; poly_deg = 2), hermite = neumann
-    )
-
-    # PHS supports the normal form — build must succeed and produce finite values
+    # Built-in operators support it — build must succeed and produce finite values
     op = RadialBasisOperator(
         Laplacian(), data; basis = PHS(3; poly_deg = 2), hermite = neumann
     )
@@ -111,7 +98,7 @@ end
     )
     @test op_jac isa RadialBasisOperator
 
-    # Dirichlet-only never evaluates the normal form — IMQ/Gaussian must not trip the guard
+    # Dirichlet-only never evaluates the normal form
     op_imq = RadialBasisOperator(
         Laplacian(), data; basis = IMQ(1.0; poly_deg = 2), hermite = dirichlet
     )
@@ -125,6 +112,13 @@ end
 @testset "boundary input validation" begin
     data, is_boundary, normals = create_2d_domain()
     bc = [Neumann(), Neumann()]
+
+    @test_throws "Internal()" laplacian(
+        data; hermite = (is_boundary = is_boundary, bc = [Neumann(), Internal()], normals = normals)
+    )
+    @test_throws "nonzero normal" laplacian(
+        data; hermite = (is_boundary = is_boundary, bc = bc, normals = zero.(normals))
+    )
 
     # is_boundary must flag every data point
     @test_throws DimensionMismatch RadialBasisOperator(

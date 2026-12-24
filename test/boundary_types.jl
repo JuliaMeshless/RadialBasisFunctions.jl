@@ -188,49 +188,16 @@ end
 @testset "StencilType dispatch" begin
     @testset "Type definitions" begin
         @test InteriorStencil() isa RBF.StencilType
-        @test RBF.DirichletStencil() isa RBF.StencilType
+        @test RBF.BoundaryStencil() isa RBF.StencilType
         @test HermiteStencil() isa RBF.StencilType
     end
 
     @testset "classify_stencil function" begin
-        # Setup test data
-        is_boundary = [false, true, false, true, true]
-        boundary_conditions = [Dirichlet(), Neumann(), Robin(1.0, 2.0)]
-        global_to_boundary = [0, 1, 0, 2, 3]
-
-        # Internal stencil (no boundary points in neighbors)
-        neighbors = [1, 3]  # All interior points
-        result = RBF.classify_stencil(
-            is_boundary, boundary_conditions, 1, neighbors, global_to_boundary
-        )
-        @test result isa InteriorStencil
-
-        # Dirichlet stencil (eval point is boundary with Dirichlet condition)
-        neighbors = [1, 2, 3]
-        result = RBF.classify_stencil(
-            is_boundary, boundary_conditions, 2, neighbors, global_to_boundary
-        )
-        @test result isa RBF.DirichletStencil
-
-        # Hermite stencil (eval point is boundary with Neumann condition)
-        neighbors = [1, 3, 4]
-        result = RBF.classify_stencil(
-            is_boundary, boundary_conditions, 4, neighbors, global_to_boundary
-        )
-        @test result isa HermiteStencil
-
-        # Hermite stencil (eval point is boundary with Robin condition)
-        neighbors = [1, 3, 5]
-        result = RBF.classify_stencil(
-            is_boundary, boundary_conditions, 5, neighbors, global_to_boundary
-        )
-        @test result isa HermiteStencil
-
-        # Hermite stencil (eval point is interior but has boundary neighbors)
-        neighbors = [2, 4]  # Contains boundary points
-        result = RBF.classify_stencil(
-            is_boundary, boundary_conditions, 1, neighbors, global_to_boundary
-        )
-        @test result isa HermiteStencil
+        is_boundary = [false, true, false, true]
+        @test RBF.classify_stencil(is_boundary, 1, [1, 3]) isa RBF.InteriorStencil
+        @test RBF.classify_stencil(is_boundary, 1, [1, 2]) isa RBF.HermiteStencil
+        # Boundary nodes pass their data through whatever the condition or neighbors
+        @test RBF.classify_stencil(is_boundary, 2, [2, 3]) isa RBF.BoundaryStencil
+        @test RBF.classify_stencil(is_boundary, 4, [1, 4]) isa RBF.BoundaryStencil
     end
 end

@@ -47,7 +47,7 @@ const KWARG_DOCS = """
 
 Operator of data using a radial basis with potential monomial augmentation.
 """
-struct RadialBasisOperator{L <: AbstractOperator, W, D, C, A, B <: AbstractRadialBasis, Dev}
+struct RadialBasisOperator{L <: AbstractOperator, W, D, C, A, B <: AbstractRadialBasis, Dev, H <: Union{Nothing, NamedTuple}}
     ℒ::L
     weights::W
     data::D
@@ -55,6 +55,7 @@ struct RadialBasisOperator{L <: AbstractOperator, W, D, C, A, B <: AbstractRadia
     adjl::A
     basis::B
     device::Dev
+    hermite::H
     valid_cache::Base.RefValue{Bool}
     function RadialBasisOperator(
             ℒ::L,
@@ -65,11 +66,24 @@ struct RadialBasisOperator{L <: AbstractOperator, W, D, C, A, B <: AbstractRadia
             basis::B,
             cache_status::Bool = false;
             device::Dev = CPU(),
-        ) where {L <: AbstractOperator, W, D, C, A, B <: AbstractRadialBasis, Dev}
-        return new{L, W, D, C, A, B, Dev}(
-            ℒ, weights, data, eval_points, adjl, basis, device, Ref(cache_status)
+            hermite::H = nothing,
+        ) where {
+            L <: AbstractOperator, W, D, C, A, B <: AbstractRadialBasis, Dev,
+            H <: Union{Nothing, NamedTuple},
+        }
+        return new{L, W, D, C, A, B, Dev, H}(
+            ℒ, weights, data, eval_points, adjl, basis, device, hermite, Ref(cache_status)
         )
     end
+end
+
+# Same points, stencils, basis and boundary data with a different symbolic operator or
+# weights. Every derived operator goes through here so none of that state is dropped.
+function _with_weights(op::RadialBasisOperator, weights; ℒ = op.ℒ, device = op.device)
+    return RadialBasisOperator(
+        ℒ, weights, op.data, op.eval_points, op.adjl, op.basis, is_cache_valid(op);
+        device = device, hermite = op.hermite,
+    )
 end
 
 # ============================================================================
@@ -140,7 +154,9 @@ function RadialBasisOperator(
             device = device,
         )
     end
-    return RadialBasisOperator(ℒ, weights, data, eval_points, adjl, basis, true; device = device)
+    return RadialBasisOperator(
+        ℒ, weights, data, eval_points, adjl, basis, true; device = device, hermite = hermite
+    )
 end
 
 # ============================================================================
@@ -516,8 +532,8 @@ end
 """
     update_weights!(op::RadialBasisOperator)
 
-Rebuild the stencil weights of `op` from its current `data` and `eval_points`, then mark
-the weight cache as valid. For `StencilWeights` storage this is a pure in-place write of
+Rebuild the stencil weights of `op` from its current `data`, `eval_points` and boundary
+conditions, then mark the weight cache as valid. For `StencilWeights` storage this is a pure in-place write of
 the value matrix — no sparse reassembly.
 """
 function update_weights!(op::RadialBasisOperator)
@@ -560,10 +576,7 @@ end
 # backend the weights actually live on after e.g. `cu(op)`.
 function Adapt.adapt_structure(to, op::RadialBasisOperator)
     adapted_weights = Adapt.adapt(to, op.weights)
-    return RadialBasisOperator(
-        op.ℒ, adapted_weights, op.data, op.eval_points, op.adjl, op.basis,
-        is_cache_valid(op); device = get_backend(adapted_weights),
-    )
+    return _with_weights(op, adapted_weights; device = get_backend(adapted_weights))
 end
 
 # StencilWeights operators apply the orientation policy at this boundary: reslice on
@@ -574,18 +587,12 @@ function Adapt.adapt_structure(
         to, op::RadialBasisOperator{<:AbstractOperator, <:StencilWeights}
     )
     adapted_weights = StencilWeights(_adapt_preferring_layout(to, op.weights.ell))
-    return RadialBasisOperator(
-        op.ℒ, adapted_weights, op.data, op.eval_points, op.adjl, op.basis,
-        is_cache_valid(op); device = get_backend(adapted_weights),
-    )
+    return _with_weights(op, adapted_weights; device = get_backend(adapted_weights))
 end
 
 function Adapt.adapt_structure(to, op::RadialBasisOperator{<:AbstractOperator, <:Tuple})
     adapted_weights = map(w -> Adapt.adapt(to, w), op.weights)
-    return RadialBasisOperator(
-        op.ℒ, adapted_weights, op.data, op.eval_points, op.adjl, op.basis,
-        is_cache_valid(op); device = get_backend(first(adapted_weights)),
-    )
+    return _with_weights(op, adapted_weights; device = get_backend(first(adapted_weights)))
 end
 
 # StencilWeights tuples reslice to the destination's preferred orientation and adapt
@@ -596,10 +603,7 @@ function Adapt.adapt_structure(
     ) where {N}
     ells = _adapt_family_preferring_layout(to, map(w -> w.ell, op.weights))
     adapted_weights = map(StencilWeights, ells)
-    return RadialBasisOperator(
-        op.ℒ, adapted_weights, op.data, op.eval_points, op.adjl, op.basis,
-        is_cache_valid(op); device = get_backend(first(adapted_weights)),
-    )
+    return _with_weights(op, adapted_weights; device = get_backend(first(adapted_weights)))
 end
 
 # pretty printing

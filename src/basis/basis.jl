@@ -82,6 +82,7 @@ include("polyharmonic_spline.jl")
 include("inverse_multiquadric.jl")
 include("gaussian.jl")
 include("monomial.jl")
+include("radial_derivatives.jl")
 
 # Generic ∂mixed implementation via existing basis operators
 function (op::∂mixed)(x, xᵢ)

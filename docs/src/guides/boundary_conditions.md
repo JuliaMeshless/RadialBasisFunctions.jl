@@ -126,6 +126,14 @@ maximum(abs, lap_neumann(v)[.!is_boundary])
 Passing `u` at the Neumann nodes instead gives an error many orders of magnitude larger —
 the operator is doing exactly what it was built to do, just with the wrong data.
 
+## What Boundary Rows Return
+
+The operator approximates ``\mathcal{L}u`` at **interior** nodes only. At every boundary node, Dirichlet, Neumann or Robin, it returns the input entry unchanged, so the output there is the boundary data ``g``. That is what makes `sparse(op) \ rhs` a boundary value solver: put the source term in the interior entries of `rhs` and ``g`` in the boundary entries.
+
+Scaling, adding and taking `directional` derivatives of operators built with `hermite` leaves those rows alone, and `update_weights!` rebuilds with the same boundary conditions.
+
+## Mixing Conditions
+
 Condition types can be mixed freely; build the `bc` vector however the geometry requires,
 and populate the input vector per the table above.
 

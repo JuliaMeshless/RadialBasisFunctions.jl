@@ -151,12 +151,12 @@ function _build_chunk!(
     for eval_idx in eval_range
         neighbors = adjl[eval_idx]
         stype = has_boundary ?
-            classify_stencil(boundary_data, eval_idx, neighbors, global_to_boundary) :
+            classify_stencil(boundary_data.is_boundary, eval_idx, neighbors) :
             InteriorStencil()
 
-        if stype isa DirichletStencil
+        if stype isa BoundaryStencil
             # Identity row: weight 1 at slot 1, zero pads sharing the same index
-            fill_dirichlet_column!(vals_list, idx, eval_idx, k, num_ops)
+            fill_identity_column!(vals_list, idx, eval_idx, k, num_ops)
             continue
         end
 
@@ -172,7 +172,7 @@ function _build_chunk!(
             update_hermite_stencil_data!(
                 hermite_data, data, neighbors, boundary_data.is_boundary,
                 boundary_data.boundary_conditions, boundary_data.normals,
-                global_to_boundary, eval_points[eval_idx],
+                global_to_boundary,
             )
             foreach(x -> x .-= origin, hermite_data.data)
             _try_stencil!(λ, A, b, ℒrbf, ℒmon, hermite_data, eval_point, basis, mon, k, check, workspace)
@@ -237,12 +237,12 @@ end
 end
 
 """
-Fill a Dirichlet identity column: weight 1 at slot 1, zero pads elsewhere. All slots
-carry the eval point's own index (in-bounds; Dirichlet stencils require
-`eval_points === data`), so duplicate-combining `sparse` conversion collapses the column
+Fill the identity column of a boundary node: weight 1 at slot 1, zero pads elsewhere. All slots
+carry the eval point's own index (in-bounds; Hermite operators require
+`eval_points == data`), so duplicate-combining `sparse` conversion collapses the column
 to a single identity entry.
 """
-@inline function fill_dirichlet_column!(vals_list, idx, eval_idx::Int, k::Int, num_ops::Int)
+@inline function fill_identity_column!(vals_list, idx, eval_idx::Int, k::Int, num_ops::Int)
     @inbounds for local_idx in 1:k
         idx[local_idx, eval_idx] = Int32(eval_idx)
         for op in 1:num_ops
