@@ -31,7 +31,7 @@ See also: [`jacobian`](@ref)
 """
 gradient(data::AbstractVector{<:AbstractVector}; kw...) = jacobian(data; kw...)
 
-# Backward compatible positional signatures (all delegate to jacobian)
+# Positional basis
 function gradient(data::AbstractVector{<:AbstractVector}, basis::AbstractRadialBasis; kw...)
     return jacobian(data, basis; kw...)
 end

@@ -34,7 +34,7 @@ PHS(5)  # quintic  (smoother)
 PHS(7)  # septic   (smoothest)
 ```
 
-## `ArgumentError: Shape parameter should be > 0`
+## `ArgumentError: Shape parameter ε must be finite and > 0`
 
 The shape parameter ε of `IMQ` and `Gaussian` must be positive.
 

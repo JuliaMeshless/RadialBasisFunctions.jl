@@ -13,13 +13,15 @@ struct Interpolator{X, Y, R, M, RB, MB}
 end
 
 """
-    function Interpolator(x, y, basis::B=PHS())
+    Interpolator(x, y; basis=PHS(3; poly_deg=2))
+    Interpolator(x, y, basis)
 
-Construct a radial basis interpolator.
+Construct a radial basis interpolator of the values `y` at the distinct points `x`. Call it
+with a point or a vector of points.
 
 See also: [`regrid`](@ref) for local stencil-based interpolation between point sets.
 """
-function Interpolator(x, y, basis::B = PHS()) where {B <: AbstractRadialBasis}
+function Interpolator(x::AbstractVector, y, basis::AbstractRadialBasis)
     x = _to_cpu(x)
     dim = length(first(x))
     k = length(x)  # number of data in influence/support domain
@@ -56,6 +58,8 @@ function (rbfi::Interpolator)(x::T) where {T}
     end
     return rbf + poly
 end
+
+Interpolator(x::AbstractVector, y; basis::AbstractRadialBasis = PHS()) = Interpolator(x, y, basis)
 
 (rbfi::Interpolator)(x::AbstractVector{<:AbstractVector}) = map(rbfi, x)
 

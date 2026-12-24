@@ -13,6 +13,12 @@ sets the name shown for it. See the custom operators guide for a worked example.
 """
 abstract type AbstractRadialBasis <: AbstractBasis end
 
+"""
+    print_basis(basis::AbstractRadialBasis) -> String
+
+Name shown for `basis` when an operator or interpolator is displayed. Defaults to the type
+name.
+"""
 print_basis(basis::AbstractRadialBasis) = string(nameof(typeof(basis)))
 
 # Operator functor types - callable structs for RBF differential operators

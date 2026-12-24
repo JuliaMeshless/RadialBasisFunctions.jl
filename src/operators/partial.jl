@@ -38,7 +38,7 @@ function partial(data::AbstractVector, order::Int, dim::Int; kw...)
     return RadialBasisOperator(Partial(order, dim), data; kw...)
 end
 
-# Backward compatible positional signatures
+# Positional basis
 function partial(
         data::AbstractVector, order::Int, dim::Int, basis::AbstractRadialBasis; kw...
     )
@@ -58,6 +58,16 @@ function ∂(basis::AbstractBasis, order::T, dim::T) where {T <: Int}
             ),
         )
     end
+end
+
+"""
+    partial(data, order, dim, x; basis=PHS(3; poly_deg=2), k, adjl)
+
+One-shot convenience function that creates a partial derivative operator and applies it to field `x`.
+For repeated evaluations, build the operator once and call it.
+"""
+function partial(data::AbstractVector, order::Int, dim::Int, x::AbstractArray{<:Number}; kw...)
+    return partial(data, order, dim; kw...)(x)
 end
 
 # pretty printing

@@ -76,5 +76,9 @@ function rotation_rate(data::AbstractVector{<:AbstractVector}, x::AbstractMatrix
     return op(x)
 end
 
+function rotation_rate(data::AbstractVector{<:AbstractVector}, basis::AbstractRadialBasis; kw...)
+    return rotation_rate(data; basis = basis, kw...)
+end
+
 # pretty printing
 print_op(::RotationRate) = "Rotation Rate (ω = ½(∇u − (∇u)ᵀ))"

@@ -26,6 +26,10 @@ macro operator(expr)
     return esc(_transform_operator_expr(expr))
 end
 
+# The expansion is escaped as a whole, so package names in it must not depend on what the
+# caller imported
+_internal_call(name::Symbol, args...) = Expr(:call, GlobalRef(@__MODULE__, name), args...)
+
 _transform_operator_expr(s::Symbol) = _resolve_operator_symbol(s)
 function _transform_operator_expr(expr::Expr)
     expr.head == :call && return _transform_operator_call(expr)
@@ -34,10 +38,10 @@ end
 _transform_operator_expr(expr) = expr  # scalar literal or other expression
 
 function _resolve_operator_symbol(s::Symbol)
-    s === :∇² && return :(Laplacian())
-    s === :Δ  && return :(Laplacian())
-    s === :f  && return :(Identity())
-    s === :I  && return :(Identity())
+    s === :∇² && return _internal_call(:Laplacian)
+    s === :Δ  && return _internal_call(:Laplacian)
+    s === :f  && return _internal_call(:Identity)
+    s === :I  && return _internal_call(:Identity)
     return s  # scalar variable
 end
 
@@ -65,15 +69,15 @@ function _transform_operator_call(expr)
         return Expr(:call, :/, _transform_operator_expr(args[1]), _transform_operator_expr(args[2]))
     elseif op === :∂
         if length(args) == 1
-            return :(Partial(1, $(args[1])))
+            return _internal_call(:Partial, 1, args[1])
         elseif length(args) == 2
-            return :(MixedPartial($(args[1]), $(args[2])))
+            return _internal_call(:MixedPartial, args[1], args[2])
         else
             throw(ArgumentError("∂ expects 1 or 2 arguments, got $(length(args))"))
         end
     elseif op === :∂²
         length(args) == 1 || throw(ArgumentError("∂²(dim) expects exactly 1 argument, got $(length(args))"))
-        return :(Partial(2, $(args[1])))
+        return _internal_call(:Partial, 2, args[1])
     elseif op === :⋅ && length(args) == 2
         return _transform_dot(args[1], args[2])
     end
@@ -82,8 +86,14 @@ function _transform_operator_call(expr)
 end
 
 function _transform_dot(lhs, rhs)
+    # `-∇ ⋅ F` and `c * ∇ ⋅ F` parse as `(-∇) ⋅ F` and `(c * ∇) ⋅ F`
+    if lhs == :(-∇)
+        return Expr(:call, :-, _transform_dot(:∇, rhs))
+    elseif _is_scaled_nabla(lhs)
+        return Expr(:call, :*, _extract_nabla_coefficient(lhs), _transform_dot(:∇, rhs))
+    end
     if lhs === :∇ && rhs === :∇
-        return :(Laplacian())
+        return _internal_call(:Laplacian)
     elseif lhs === :∇ && _is_scaled_nabla(rhs)
         coeff = _extract_nabla_coefficient(rhs)
         return Expr(:call, GlobalRef(@__MODULE__, :_expand_div_grad), coeff)

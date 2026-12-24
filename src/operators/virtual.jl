@@ -9,6 +9,10 @@ struct VirtualPartial{T <: Real} <: AbstractOperator{0}
     dim::Int
     Δ::T
     backward::Bool
+    function VirtualPartial(dim::Integer, Δ::T, backward::Bool) where {T <: Real}
+        Δ > 0 || throw(ArgumentError("the offset Δ must be positive, got $Δ"))
+        return new{T}(dim, Δ, backward)
+    end
 end
 
 """
@@ -20,13 +24,12 @@ data to structured points at a distance `Δ` for which standard finite differenc
 can be applied. The result is a standard [`RadialBasisOperator`](@ref), so weight caching
 and [`update_weights!`](@ref) come for free.
 
-Defaults to a forward difference (`backward=false`). Note the convenience form without
-`eval_points` instead defaults to a backward difference (`backward=true`).
+Uses a forward difference unless `backward=true`.
 """
 function ∂virtual(
         data::AbstractVector,
         eval_points::AbstractVector,
-        dim,
+        dim::Integer,
         Δ,
         basis::B = PHS(3; poly_deg = 2);
         backward = false,
@@ -38,7 +41,7 @@ function ∂virtual(
 end
 
 """
-    function ∂virtual(data, dim, Δ, basis; backward=true, k=autoselect_k(data, basis))
+    function ∂virtual(data, dim, Δ, basis; backward=false, k=autoselect_k(data, basis))
 
 Builds a virtual `RadialBasisOperator` which will be evaluated at the input points (`data`)
 where the operator is the partial derivative with respect to `dim`. Virtual operators
@@ -46,15 +49,14 @@ interpolate the data to structured points at a distance `Δ` for which standard 
 difference formulas can be applied. The result is a standard [`RadialBasisOperator`](@ref),
 so weight caching and [`update_weights!`](@ref) come for free.
 
-Defaults to a backward difference (`backward=true`), unlike the form with explicit
-`eval_points`, which defaults to forward (`backward=false`).
+Uses a forward difference unless `backward=true`.
 """
 function ∂virtual(
         data::AbstractVector,
-        dim,
+        dim::Integer,
         Δ,
         basis::B = PHS(3; poly_deg = 2);
-        backward = true,
+        backward = false,
         k::T = autoselect_k(data, basis),
     ) where {T <: Int, B <: AbstractRadialBasis}
     return ∂virtual(data, data, dim, Δ, basis; backward = backward, k = k)
