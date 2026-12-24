@@ -60,6 +60,10 @@ end
     include("operators/operators.jl")
 end
 
+@safetestset "Weights Against a Reference Solve" begin
+    include("operators/reference_weights.jl")
+end
+
 @safetestset "Partial Derivatives" begin
     include("operators/partial.jl")
 end

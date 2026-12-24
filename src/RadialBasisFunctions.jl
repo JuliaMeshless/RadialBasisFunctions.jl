@@ -38,13 +38,6 @@ export StencilError
 include("solve/execution.jl")
 include("solve/api.jl")
 
-# Backward pass support for AD (used by the Enzyme extension)
-include("solve/backward_cache.jl")
-include("solve/operator_second_derivatives.jl")
-include("solve/shape_parameter_derivatives.jl")
-include("solve/backward.jl")
-include("solve/forward_cache.jl")
-
 include("operators/operators.jl")
 export RadialBasisOperator, AbstractOperator
 export update_weights!, is_cache_valid, weights
@@ -97,11 +90,7 @@ include("operators/operator_algebra.jl")
 include("operators/operator_macro.jl")
 export Identity, ScaledOperator, SumOperator, @operator
 
-# Shared AD utilities (depends on Partial/Laplacian types defined above)
-include("solve/ad_shared.jl")
-
 include("interpolation.jl")
-include("interpolation_backward.jl")
 export Interpolator
 
 include("operators/regridding.jl")
@@ -110,6 +99,16 @@ export Regrid, regrid
 include("operators/operator_traits.jl")
 export output_rank, requires_vector_input, is_symmetric, is_antisymmetric
 export is_self_adjoint, derivative_order
+
+# Hand-written derivatives, independent of any AD package; the Enzyme extension turns them
+# into rules
+include("ad/backward_cache.jl")
+include("ad/operator_second_derivatives.jl")
+include("ad/shape_parameter_derivatives.jl")
+include("ad/backward.jl")
+include("ad/forward_cache.jl")
+include("ad/pullbacks.jl")
+include("ad/interpolation.jl")
 
 include("rbf_layer.jl")
 export RBFLayer

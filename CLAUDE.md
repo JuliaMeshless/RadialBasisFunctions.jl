@@ -1,8 +1,8 @@
 # RadialBasisFunctions.jl
 
 ## Key files
-- weight computation: `src/solve/api.jl` (routing) → `src/solve/assembly.jl` (math) → `src/solve/execution.jl` (KernelAbstractions CPU/GPU kernels)
-- AD backward pass: `src/solve/backward.jl`
+- weight computation: `src/solve/api.jl` (routing) → `src/solve/assembly.jl` (math) → `src/solve/execution.jl` (threaded CPU build); evaluation kernels (CPU/GPU) are in `src/ellsparse/`
+- AD: `src/ad/` holds the hand-written derivatives (`pullbacks.jl` is the entry point), `ext/RadialBasisFunctionsEnzymeExt/` the Enzyme rules that call them
 - operator types and hierarchy: `src/operators/operators.jl`; `@operator` macro in `src/operators/operator_macro.jl`
 - basis hierarchy: `src/basis/basis.jl`
 - exports and precompilation: `src/RadialBasisFunctions.jl`
