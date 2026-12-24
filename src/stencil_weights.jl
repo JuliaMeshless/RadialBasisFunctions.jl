@@ -1,5 +1,5 @@
-using LinearAlgebra: Adjoint, Diagonal, Transpose
-using SparseArrays: AbstractSparseMatrixCSC, SparseMatrixCSC, sparse
+using LinearAlgebra: Adjoint, Diagonal, Transpose, UniformScaling
+using SparseArrays: AbstractSparseMatrixCSC, SparseMatrixCSC, findnz, nnz, sparse
 using .EllSparse: EllSparse, SellMatrix, with_values, same_structure
 
 """
@@ -145,8 +145,7 @@ function Base.copyto!(dest::StencilWeights, src::StencilWeights)
     return dest
 end
 
-# Orientation-aware value transfer (update_weights!/copyto! on device-adapted
-# operators): permute the host stencil-major values into the destination's layout on
+# Orientation-aware value transfer (copyto! onto device-adapted weights): permute the host stencil-major values into the destination's layout on
 # host, then one bulk upload — never a scalar-indexing device loop. Structure identity
 # is guaranteed by the frozen-adjl invariant (both sides describe the same stencils);
 # sizes are checked, index contents are trusted.
@@ -272,12 +271,73 @@ LinearAlgebra.mul!(Y::AbstractMatrix, Wt::Adjoint{<:Any, <:StencilWeights}, X::A
 Base.:*(Wt::Adjoint{<:Any, <:StencilWeights}, x::AbstractVector) = Wt.parent.ell' * x
 Base.:*(Wt::Adjoint{<:Any, <:StencilWeights}, X::AbstractMatrix) = Wt.parent.ell' * X
 
-# Weights are real, so transpose delegates to the adjoint gather
+# transpose is not the adjoint for complex weights; EllSparse handles both
 LinearAlgebra.mul!(
     y::AbstractVector, Wt::Transpose{<:Any, <:StencilWeights}, x::AbstractVector,
     α::Number, β::Number,
-) = LinearAlgebra.mul!(y, Wt.parent.ell', x, α, β)
+) = LinearAlgebra.mul!(y, transpose(Wt.parent.ell), x, α, β)
 LinearAlgebra.mul!(y::AbstractVector, Wt::Transpose{<:Any, <:StencilWeights}, x::AbstractVector) =
-    LinearAlgebra.mul!(y, Wt.parent.ell', x, true, false)
-Base.:*(Wt::Transpose{<:Any, <:StencilWeights}, x::AbstractVector) = Wt.parent.ell' * x
-Base.:*(Wt::Transpose{<:Any, <:StencilWeights}, X::AbstractMatrix) = Wt.parent.ell' * X
+    LinearAlgebra.mul!(y, transpose(Wt.parent.ell), x, true, false)
+LinearAlgebra.mul!(
+    Y::AbstractMatrix, Wt::Transpose{<:Any, <:StencilWeights}, X::AbstractMatrix,
+    α::Number, β::Number,
+) = LinearAlgebra.mul!(Y, transpose(Wt.parent.ell), X, α, β)
+LinearAlgebra.mul!(Y::AbstractMatrix, Wt::Transpose{<:Any, <:StencilWeights}, X::AbstractMatrix) =
+    LinearAlgebra.mul!(Y, transpose(Wt.parent.ell), X, true, false)
+Base.:*(Wt::Transpose{<:Any, <:StencilWeights}, x::AbstractVector) = transpose(Wt.parent.ell) * x
+Base.:*(Wt::Transpose{<:Any, <:StencilWeights}, X::AbstractMatrix) = transpose(Wt.parent.ell) * X
+
+# ------------------------------------------------------------------------------------------
+# Operations whose result does not fit the stencil structure. The AbstractMatrix fallbacks
+# all return a dense N_eval × N_data matrix (80 GB at N = 100k), so each goes through CSC.
+# ------------------------------------------------------------------------------------------
+
+const _SparseOperand = Union{StencilWeights, AbstractSparseMatrixCSC}
+_as_csc(W::StencilWeights) = sparse(W)
+_as_csc(A) = A
+
+# Broadcasting (`W .* 2`, `W .+ W`) and indexing by ranges
+Base.Broadcast.broadcastable(W::StencilWeights) = sparse(W)
+Base.getindex(W::StencilWeights, I::Union{Colon, AbstractVector}, J::Union{Colon, AbstractVector}) =
+    sparse(W)[I, J]
+
+# Block assembly, `[A B; B A]`
+Base.hcat(W::StencilWeights, Ws::_SparseOperand...) = hcat(map(_as_csc, (W, Ws...))...)
+Base.vcat(W::StencilWeights, Ws::_SparseOperand...) = vcat(map(_as_csc, (W, Ws...))...)
+Base.hvcat(rows::Tuple{Vararg{Int}}, W::StencilWeights, Ws::_SparseOperand...) =
+    hvcat(rows, map(_as_csc, (W, Ws...))...)
+Base.hcat(A::AbstractSparseMatrixCSC, W::StencilWeights, Ws::_SparseOperand...) =
+    hcat(A, map(_as_csc, (W, Ws...))...)
+Base.vcat(A::AbstractSparseMatrixCSC, W::StencilWeights, Ws::_SparseOperand...) =
+    vcat(A, map(_as_csc, (W, Ws...))...)
+Base.hvcat(rows::Tuple{Vararg{Int}}, A::AbstractSparseMatrixCSC, W::StencilWeights, Ws::_SparseOperand...) =
+    hvcat(rows, A, map(_as_csc, (W, Ws...))...)
+
+Base.:+(W::StencilWeights, J::UniformScaling) = sparse(W) + J
+Base.:+(J::UniformScaling, W::StencilWeights) = J + sparse(W)
+Base.:-(W::StencilWeights, J::UniformScaling) = sparse(W) - J
+Base.:-(J::UniformScaling, W::StencilWeights) = J - sparse(W)
+
+Base.:*(A::StencilWeights, B::StencilWeights) = sparse(A) * sparse(B)
+Base.:*(A::StencilWeights, B::AbstractSparseMatrixCSC) = sparse(A) * B
+Base.:*(A::AbstractSparseMatrixCSC, B::StencilWeights) = A * sparse(B)
+Base.:*(W::StencilWeights, D::Diagonal) = StencilWeights(W.ell * D)
+for (T, f) in ((:Adjoint, :adjoint), (:Transpose, :transpose))
+    @eval begin
+        Base.:*(At::$T{<:Any, <:StencilWeights}, B::StencilWeights) = $f(sparse(At.parent)) * sparse(B)
+        Base.:*(At::$T{<:Any, <:StencilWeights}, B::AbstractSparseMatrixCSC) = $f(sparse(At.parent)) * B
+        Base.:*(At::$T{<:Any, <:StencilWeights}, D::Diagonal) = $f(sparse(At.parent)) * D
+        SparseArrays.sparse(At::$T{<:Any, <:StencilWeights}) = sparse($f(sparse(At.parent)))
+    end
+end
+
+SparseArrays.findnz(W::StencilWeights) = findnz(sparse(W))
+SparseArrays.nnz(W::StencilWeights) = nnz(sparse(W))
+
+# Element-wise display would scalar-index device weights
+function Base.show(io::IO, mime::MIME"text/plain", W::StencilWeights)
+    KernelAbstractions.get_backend(W) isa CPU && return invoke(
+        show, Tuple{IO, MIME"text/plain", AbstractMatrix}, io, mime, W
+    )
+    return print(io, join(size(W), "×"), " StencilWeights{", eltype(W), "} on ", KernelAbstractions.get_backend(W))
+end

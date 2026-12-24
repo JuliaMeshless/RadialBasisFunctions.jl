@@ -174,7 +174,7 @@ values_matrix(::SellMatrix{T, C}) where {T, C} = throw(
     with_values(A::SellMatrix, vals::AbstractVecOrMat) -> SellMatrix
 
 A new matrix over the **same** structure object (`===`) with a different values array.
-`vals` must match the storage length and live on the same backend. Padding slots of
+`vals` must match the storage length (and size, when both are matrices) and live on the same backend. Padding slots of
 `vals` must hold `zero(eltype(vals))` — the same-structure `==` fast path relies on it.
 """
 function with_values(A::SellMatrix, vals::AbstractVecOrMat)
@@ -183,6 +183,13 @@ function with_values(A::SellMatrix, vals::AbstractVecOrMat)
             "replacement values have length $(length(vals)); the storage holds $(length(A.vals))"
         )
     )
+    if vals isa AbstractMatrix && A.vals isa AbstractMatrix && size(vals) != size(A.vals)
+        throw(
+            DimensionMismatch(
+                "replacement values have size $(size(vals)); the storage is $(size(A.vals))"
+            )
+        )
+    end
     if KernelAbstractions.get_backend(vals) != KernelAbstractions.get_backend(A.structure.colind)
         throw(
             ArgumentError(

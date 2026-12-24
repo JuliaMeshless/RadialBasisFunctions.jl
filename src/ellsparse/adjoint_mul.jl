@@ -168,13 +168,13 @@ end
 
 function Base.:*(At::Adjoint{<:Any, <:SellMatrix}, x::AbstractVector)
     A = At.parent
-    T = promote_type(eltype(A), eltype(x))
+    T = _product_eltype(eltype(A), eltype(x))
     return LinearAlgebra.mul!(similar(A.vals, T, size(A, 2)), At, x)
 end
 
 function Base.:*(At::Adjoint{<:Any, <:SellMatrix}, X::AbstractMatrix)
     A = At.parent
-    T = promote_type(eltype(A), eltype(X))
+    T = _product_eltype(eltype(A), eltype(X))
     return LinearAlgebra.mul!(similar(A.vals, T, size(A, 2), size(X, 2)), At, X)
 end
 
@@ -213,3 +213,17 @@ LinearAlgebra.mul!(y::AbstractVector, At::Transpose{<:Complex, <:SellMatrix}, x:
     LinearAlgebra.mul!(y, At, x, true, false)
 Base.:*(At::Transpose{<:Complex, <:SellMatrix}, x::AbstractVector) =
     conj.(At.parent' * conj(x))
+
+function LinearAlgebra.mul!(
+        Y::AbstractMatrix, At::Transpose{<:Complex, <:SellMatrix}, X::AbstractMatrix,
+        α::Number, β::Number,
+    )
+    for j in axes(X, 2)
+        LinearAlgebra.mul!(view(Y, :, j), At, view(X, :, j), α, β)
+    end
+    return Y
+end
+LinearAlgebra.mul!(Y::AbstractMatrix, At::Transpose{<:Complex, <:SellMatrix}, X::AbstractMatrix) =
+    LinearAlgebra.mul!(Y, At, X, true, false)
+Base.:*(At::Transpose{<:Complex, <:SellMatrix}, X::AbstractMatrix) =
+    conj.(At.parent' * conj(X))
