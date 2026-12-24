@@ -108,6 +108,10 @@ end
     include("operators/rotation_rate.jl")
 end
 
+@safetestset "Stencil Validation" begin
+    include("solve/validation.jl")
+end
+
 @safetestset "Custom" begin
     include("operators/custom.jl")
 end

@@ -1,13 +1,13 @@
 """
     struct MonomialBasis{Dim,Deg} <: AbstractBasis
 
-`Dim` dimensional monomial basis of order `Deg`.
+`Dim` dimensional monomial basis of order `Deg`. `Deg = -1` is the empty basis.
 """
 struct MonomialBasis{Dim, Deg, F <: Function} <: AbstractBasis
     f::F
     function MonomialBasis(dim::T, deg::T) where {T <: Int}
-        if deg < 0
-            throw(ArgumentError("Monomial basis must have non-negative degree"))
+        if deg < -1
+            throw(ArgumentError("Monomial basis degree must be ≥ -1 (-1 is the empty basis), got $deg"))
         end
         f = _get_monomial_basis(Val(dim), Val(deg))
         return new{dim, deg, typeof(f)}(f)
@@ -28,6 +28,10 @@ function _constant_monomial_basis(b, x)
     b[1] = one(_get_underlying_type(x))
     return nothing
 end
+
+_empty_monomial_basis(b, x) = nothing
+_get_monomial_basis(::Val{1}, ::Val{-1}) = _empty_monomial_basis
+_get_monomial_basis(::Val{Dim}, ::Val{-1}) where {Dim} = _empty_monomial_basis
 
 # Degree-0 basis is the constant `1` in every dimension. Explicit `Val{1}` and generic
 # `Val{Dim}` methods keep this unambiguous against the `Val{1}, Val{N}` method below.

@@ -78,3 +78,19 @@ derivative_order(s::ScaledOperator) = derivative_order(s.op)
 # maximum propagates missing: max(x, missing) === missing
 derivative_order(s::SumOperator) = maximum(derivative_order, s.ops)
 derivative_order(::Custom) = missing
+
+"""
+    _translation_invariant(ℒ) -> Bool
+
+Whether applying `ℒ` commutes with shifting all coordinates, which lets the weight build
+solve each stencil in coordinates centred on its evaluation point. `false` unless known:
+a `Custom` or user-defined operator may have coefficients that depend on position.
+"""
+_translation_invariant(ℒ) = false
+_translation_invariant(
+    ::Union{
+        Identity, Regrid, Partial, MixedPartial, Laplacian, AbstractJacobianOperator, Hessian,
+    }
+) = true
+_translation_invariant(s::ScaledOperator) = _translation_invariant(s.op)
+_translation_invariant(s::SumOperator) = all(_translation_invariant, s.ops)

@@ -3,7 +3,8 @@ import RadialBasisFunctions as RBF
 using StaticArraysCore
 
 @testset "Construction and Printing" begin
-    @test_throws ArgumentError MonomialBasis(1, -1)
+    @test_throws ArgumentError MonomialBasis(1, -2)
+    @test isempty(MonomialBasis(2, -1)(SVector(1.0, 2.0)))
     m = MonomialBasis(1, 0)
     @test repr(m) == "MonomialBasis of degree 0 in 1 dimensions"
 end

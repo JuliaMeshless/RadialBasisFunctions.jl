@@ -36,6 +36,8 @@ export InteriorStencil, DirichletStencil, HermiteStencil
 export classify_stencil
 
 include("solve/assembly.jl")
+include("solve/validation.jl")
+export StencilError
 include("solve/execution.jl")
 include("solve/api.jl")
 

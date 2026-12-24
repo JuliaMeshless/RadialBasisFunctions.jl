@@ -13,8 +13,8 @@ once and serve both protocols.
 struct ℒMonomialBasis{Dim, Deg, F <: Function}
     f::F
     function ℒMonomialBasis(dim::T, deg::T, f) where {T <: Int}
-        if deg < 0
-            throw(ArgumentError("Monomial basis must have non-negative degree"))
+        if deg < -1
+            throw(ArgumentError("Monomial basis degree must be ≥ -1 (-1 is the empty basis), got $deg"))
         end
         return new{dim, deg, typeof(f)}(f)
     end
@@ -36,6 +36,12 @@ include("partial.jl")
 
 ∂(basis::MonomialBasis, ::Val{N}) where {N} = _∂(basis, 1, Val(N))
 ∂²(basis::MonomialBasis, ::Val{N}) where {N} = _∂(basis, 2, Val(N))
+
+# Every derivative of the empty basis is the empty basis
+_empty_ℒmonomial(dim::Int) = ℒMonomialBasis(dim, -1, _empty_monomial_basis)
+∂(::MonomialBasis{Dim, -1}, ::Int) where {Dim} = _empty_ℒmonomial(Dim)
+∂²(::MonomialBasis{Dim, -1}, ::Int) where {Dim} = _empty_ℒmonomial(Dim)
+∂mixed(::MonomialBasis{Dim, -1}, ::Int, ::Int) where {Dim} = _empty_ℒmonomial(Dim)
 
 function ∂mixed(m::MonomialBasis, dim1::Int, dim2::Int)
     dim1 == dim2 && return ∂²(m, dim1)

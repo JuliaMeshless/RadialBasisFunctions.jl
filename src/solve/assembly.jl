@@ -1,4 +1,5 @@
-using LinearAlgebra: Symmetric, dot, bunchkaufman!, ldiv!
+using LinearAlgebra: Symmetric, SingularException, dot, bunchkaufman!, ldiv!, libblastrampoline
+using LinearAlgebra.BLAS: BlasInt, BlasReal, @blasfunc
 
 # Helper to get writable matrix from Symmetric or plain matrix
 _get_writable(A::Symmetric) = parent(A)
@@ -209,16 +210,62 @@ function _build_stencil!(
         basis::AbstractRadialBasis,
         mon::MonomialBasis,
         k::Int,
+        workspace = nothing,
     )
     _build_collocation_matrix!(A, data, basis, mon, k)
     _build_rhs!(b, ℒrbf, ℒmon, data, eval_point, basis, mon, k)
-    _solve_system!(λ, A, b)
+    _solve_system!(λ, A, b, workspace)
     return _weight_view(λ, k)
 end
 
 # CPU: Symmetric → bunchkaufman (optimal for symmetric indefinite)
-function _solve_system!(λ, A::Symmetric, b)
-    return ldiv!(λ, bunchkaufman!(A, true), b)
+_solve_system!(λ, A::Symmetric, b, ::Nothing = nothing) = ldiv!(λ, bunchkaufman!(A, true), b)
+
+"""
+    SolveWorkspace{T}(n)
+
+Pivot and work arrays for the rook-pivoted solve of one `n × n` stencil system.
+`bunchkaufman!` allocates its own on every call, which across a weight build is roughly
+10 kB of garbage per stencil and enough GC pressure to dominate multithreaded builds.
+"""
+struct SolveWorkspace{T <: BlasReal}
+    ipiv::Vector{BlasInt}
+    work::Vector{T}
+end
+# n * 64 is LAPACK's optimal length (64 is the sytrf block size), so the factorization
+# matches bunchkaufman! exactly
+SolveWorkspace{T}(n::Int) where {T} = SolveWorkspace{T}(Vector{BlasInt}(undef, n), Vector{T}(undef, 64n))
+
+_solve_workspace(::Type{T}, n::Int) where {T <: BlasReal} = SolveWorkspace{T}(n)
+_solve_workspace(::Type, ::Int) = nothing
+
+for (sytrf, sytrs, T) in ((:dsytrf_rook_, :dsytrs_rook_, :Float64), (:ssytrf_rook_, :ssytrs_rook_, :Float32))
+    @eval function _solve_system!(
+            λ::StridedVecOrMat{$T}, A::Symmetric{$T, Matrix{$T}}, b, ws::SolveWorkspace{$T}
+        )
+        copyto!(λ, b)
+        AA = parent(A)
+        n = size(AA, 1)
+        info = Ref{BlasInt}()
+        ccall(
+            (@blasfunc($sytrf), libblastrampoline), Cvoid,
+            (
+                Ref{UInt8}, Ref{BlasInt}, Ptr{$T}, Ref{BlasInt}, Ptr{BlasInt}, Ptr{$T},
+                Ref{BlasInt}, Ptr{BlasInt}, Clong,
+            ),
+            A.uplo, n, AA, n, ws.ipiv, ws.work, length(ws.work), info, 1,
+        )
+        info[] == 0 || throw(SingularException(info[]))
+        ccall(
+            (@blasfunc($sytrs), libblastrampoline), Cvoid,
+            (
+                Ref{UInt8}, Ref{BlasInt}, Ref{BlasInt}, Ptr{$T}, Ref{BlasInt}, Ptr{BlasInt},
+                Ptr{$T}, Ref{BlasInt}, Ptr{BlasInt}, Clong,
+            ),
+            A.uplo, n, size(λ, 2), AA, n, ws.ipiv, λ, n, info, 1,
+        )
+        return λ
+    end
 end
 
 # Dispatch helpers: Vector gets 1D view, Matrix gets 2D slice view
