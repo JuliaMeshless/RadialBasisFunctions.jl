@@ -32,9 +32,9 @@ function scattered_points(n_side; seed = 42)
     h = 1.0 / n_side
     return [
         SVector(
-                clamp(h * (i - 0.5) + 0.2h * randn(), 0.001, 0.999),
-                clamp(h * (j - 0.5) + 0.2h * randn(), 0.001, 0.999),
-            ) for i in 1:n_side for j in 1:n_side
+            clamp(h * (i - 0.5) + 0.2h * randn(), 0.001, 0.999),
+            clamp(h * (j - 0.5) + 0.2h * randn(), 0.001, 0.999),
+        ) for i in 1:n_side for j in 1:n_side
     ]
 end
 
