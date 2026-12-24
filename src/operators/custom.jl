@@ -1,16 +1,16 @@
 """
-    Custom{N, F<:Function} <: AbstractOperator{N}
+    Custom{N, F} <: AbstractOperator{N}
 
-Custom operator that applies a user-defined function to basis functions.
-The function `ℒ` should accept a basis and return a callable `(x, xᵢ) -> value`.
+Custom operator that applies a user-defined callable to basis functions. See [`custom`](@ref)
+for what `ℒ` must return.
 
 `N` is the tensor rank added to the output: `Custom{0}(ℒ)` for rank-preserving
 or `Custom{1}(ℒ)` for rank+1.
 """
-struct Custom{N, F <: Function} <: AbstractOperator{N}
+struct Custom{N, F} <: AbstractOperator{N}
     ℒ::F
 end
-Custom{N}(ℒ::F) where {N, F <: Function} = Custom{N, F}(ℒ)
+Custom{N}(ℒ::F) where {N, F} = Custom{N, F}(ℒ)
 (op::Custom)(basis::AbstractBasis) = op.ℒ(basis)
 
 """
@@ -26,20 +26,29 @@ end
 
 # Primary interface using unified keyword constructor
 """
-    custom(data, ℒ::Function; rank=<auto>, basis=PHS(3; poly_deg=2), eval_points=data, k, adjl, hermite)
+    custom(data, ℒ; rank=<auto>, basis=PHS(3; poly_deg=2), eval_points=data, k, adjl, hermite)
+    custom(ℒ, data; kw...)
     custom(data, op::AbstractOperator; basis=PHS(3; poly_deg=2), eval_points=data, k, adjl, hermite)
 
 Build a `RadialBasisOperator` with a custom operator.
 
 # Arguments
 - `data`: Vector of data points
-- `ℒ`: Custom function that accepts a basis and returns a callable `(x, xᵢ) -> value`
+- `ℒ`: Callable that is given a basis and returns the operator's action on it. It is called
+  twice and must handle both kinds of basis:
+  - for the radial basis, return `(x, xᵢ) -> value`
+  - for the [`MonomialBasis`](@ref) of the polynomial augmentation, return `(b, x) -> nothing`
+    that fills `b` with the operator applied to each monomial
+
+  The package's functors (`∂`, `∇²`, ...) handle both, so returning one of them is enough.
+  Combining them with arithmetic is not; use [`@operator`](@ref) or two methods.
+  The function-first form supports `do` blocks.
 - `op`: An `AbstractOperator` (e.g. from [`@operator`](@ref) or operator algebra)
 
 # Keyword Arguments
 - `rank::Int`: Tensor rank added to the output (0 = rank-preserving, 1 = rank+1).
   Auto-inferred when omitted: from the type parameter for `AbstractOperator`, or by
-  probing the closure for `Function` (tuple return → rank 1, scalar → rank 0).
+  probing the callable (tuple return → rank 1, scalar → rank 0).
 $(KWARG_DOCS)
 
 # Examples
@@ -51,22 +60,22 @@ op = (@operator ∇² + k² * f)(data)
 op = custom(data, basis -> (x, xᵢ) -> basis(x, xᵢ))
 
 # Custom second partial derivative ∂²f/∂x₁² using the ∂² functor
-op = custom(data, basis -> ∂²(basis, 1))
+op = custom(data, basis -> RadialBasisFunctions.∂²(basis, 1))
 ```
 """
-function custom(data::AbstractVector, ℒ::Function; rank::Int = _infer_rank(ℒ), kw...)
+function custom(data::AbstractVector, ℒ; rank::Int = _infer_rank(ℒ), kw...)
     return RadialBasisOperator(Custom{rank}(ℒ), data; kw...)
 end
 
-# Accept AbstractOperator directly (from operator algebra or @operator macro)
-function custom(data::AbstractVector, op::AbstractOperator; rank = nothing, kw...)
-    return RadialBasisOperator(op, data; kw...)
-end
+# Function first, for `do` blocks
+custom(ℒ::Function, data::AbstractVector; kw...) = custom(data, ℒ; kw...)
 
-# Backward compatible positional signatures
-function custom(data::AbstractVector, ℒ::Function, basis::AbstractRadialBasis; rank::Int = _infer_rank(ℒ), kw...)
-    return RadialBasisOperator(Custom{rank}(ℒ), data; basis = basis, kw...)
-end
+# Accept AbstractOperator directly (from operator algebra or @operator macro)
+custom(data::AbstractVector, op::AbstractOperator; kw...) = RadialBasisOperator(op, data; kw...)
+
+# Positional basis
+custom(data::AbstractVector, ℒ, basis::AbstractRadialBasis; kw...) =
+    custom(data, ℒ; basis = basis, kw...)
 
 # pretty printing
 print_op(::Custom) = "Custom Operator"

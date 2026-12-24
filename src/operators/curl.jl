@@ -102,6 +102,10 @@ function curl(data::AbstractVector{<:AbstractVector}, x::AbstractMatrix; kw...)
     return op(x)
 end
 
+function curl(data::AbstractVector{<:AbstractVector}, basis::AbstractRadialBasis; kw...)
+    return curl(data; basis = basis, kw...)
+end
+
 # pretty printing
 print_op(::Curl{2}) = "Curl 2D (∇×)"
 print_op(::Curl{3}) = "Curl 3D (∇×)"

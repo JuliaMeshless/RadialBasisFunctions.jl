@@ -55,7 +55,7 @@ function jacobian(data::AbstractVector{<:AbstractVector}; kw...)
     return RadialBasisOperator(Jacobian{Dim}(), data; kw...)
 end
 
-# Backward compatible positional signatures
+# Positional basis
 function jacobian(data::AbstractVector{<:AbstractVector}, basis::AbstractRadialBasis; kw...)
     Dim = length(first(data))
     return RadialBasisOperator(Jacobian{Dim}(), data; basis = basis, kw...)

@@ -132,6 +132,10 @@ end
     include("operators/operator_algebra.jl")
 end
 
+@safetestset "API Consistency" begin
+    include("operators/api.jl")
+end
+
 @safetestset "Operator Traits" begin
     include("operators/operator_traits.jl")
 end

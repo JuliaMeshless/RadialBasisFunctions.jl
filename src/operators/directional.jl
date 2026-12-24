@@ -51,7 +51,7 @@ function directional(data::AbstractVector, v::AbstractVector; kw...)
     return RadialBasisOperator(Directional{Dim}(v), data; kw...)
 end
 
-# Backward compatible positional signatures
+# Positional basis
 function directional(
         data::AbstractVector, v::AbstractVector, basis::AbstractRadialBasis; kw...
     )
@@ -138,6 +138,16 @@ function _build_weights(
     # Every Jacobian component carries the same boundary rows
     combined = _combine_directional_weights(ℒ, weights)
     return _keep_boundary_rows(combined, first(weights), (; is_boundary))
+end
+
+"""
+    directional(data, v, x; basis=PHS(3; poly_deg=2), k, adjl)
+
+One-shot convenience function that creates a directional derivative operator and applies it to field `x`.
+For repeated evaluations, build the operator once and call it.
+"""
+function directional(data::AbstractVector, v::AbstractVector, x::AbstractArray{<:Number}; kw...)
+    return directional(data, v; kw...)(x)
 end
 
 # pretty printing

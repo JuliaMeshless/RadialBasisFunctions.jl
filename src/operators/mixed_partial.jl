@@ -43,7 +43,7 @@ function mixed_partial(data::AbstractVector, dim1::Int, dim2::Int; kw...)
     return RadialBasisOperator(MixedPartial(dim1, dim2), data; kw...)
 end
 
-# Backward compatible positional signatures
+# Positional basis
 function mixed_partial(
         data::AbstractVector, dim1::Int, dim2::Int, basis::AbstractRadialBasis; kw...
     )

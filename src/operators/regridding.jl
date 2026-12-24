@@ -39,7 +39,7 @@ function regrid(data::AbstractVector, eval_points::AbstractVector; kw...)
     return RadialBasisOperator(Regrid(), data; eval_points = eval_points, kw...)
 end
 
-# Backward compatible positional signature
+# Positional basis
 function regrid(
         data::AbstractVector, eval_points::AbstractVector, basis::AbstractRadialBasis; kw...
     )
@@ -48,3 +48,24 @@ end
 
 # pretty printing
 print_op(::Regrid) = "regrid"
+
+# A matrix of coordinates is the likeliest mistake, and a bare MethodError does not say what
+# to do about it
+for f in (
+        :laplacian, :partial, :mixed_partial, :gradient, :jacobian, :hessian, :directional,
+        :normal_derivative, :divergence, :curl, :strain_rate, :rotation_rate, :regrid,
+        :custom, :find_neighbors, :Interpolator,
+    )
+    @eval $f(points::AbstractMatrix, args...; kw...) = _throw_matrix_points(points)
+end
+(::AbstractOperator)(points::AbstractMatrix; kw...) = _throw_matrix_points(points)
+
+function _throw_matrix_points(points::AbstractMatrix)
+    throw(
+        ArgumentError(
+            "points must be a vector of static vectors, not a $(join(size(points), "×")) " *
+                "matrix. Convert with `SVector{D}.(eachrow(X))` if each row is a point, or " *
+                "`SVector{D}.(eachcol(X))` if each column is."
+        )
+    )
+end

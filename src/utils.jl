@@ -58,6 +58,14 @@ function autoselect_k(data::AbstractVector, basis::B) where {B <: AbstractRadial
     return min(length(data), max(2 * binomial(m + d, d), 2 * d + 1))
 end
 
+"""
+    reorder_points!(x, k)
+    reorder_points!(x, adjl, k)
+
+Reorder the points `x` in place (reverse Cuthill-McKee) so that neighbors are close in
+memory, and return the permutation. Apply it to every field on those points: `u[perm]`.
+Neighbor lists computed before the call are stale afterwards.
+"""
 function reorder_points!(
         x::AbstractVector, adjl::AbstractVector{<:AbstractVector{T}}, k::T
     ) where {T <: Int}

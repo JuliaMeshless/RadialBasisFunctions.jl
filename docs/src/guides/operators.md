@@ -29,11 +29,11 @@ This is what `RadialBasisOperator` stores and evaluates.
 
 ## The Type Hierarchy
 
-All operators inherit from [`AbstractOperator`](@ref), where the parameter `N` is the tensor rank added to the output:
+All operators inherit from [`AbstractOperator`](@ref), where the parameter `N` says how many trailing dimensions evaluation appends:
 
 ```
 AbstractOperator{N}
-├── N=0 (rank-preserving)
+├── N=0 (nothing appended)
 │   ├── Partial          ∂ⁿf/∂xᵢⁿ
 │   ├── MixedPartial     ∂²f/∂xᵢ∂xⱼ
 │   ├── Laplacian        ∇²f
@@ -59,7 +59,7 @@ AbstractOperator{N}
 
 The parameter `N` captures whether differentiation adds a tensor index to the output.
 
-**`N=0` (rank-preserving):** The output has the same shape as the input. The operator stores a single weight matrix `W`, and evaluation is `W * u`.
+**`N=0`:** Most of these store a single weight matrix `W`, evaluation is `W * u`, and the output has the shape of the input. The exceptions are the vector-calculus operators (`Divergence`, `Curl`, `StrainRate`, `RotationRate`): they store one matrix per dimension and define their own contraction, so their output shape is their own.
 
 ```@example operators
 x = rand(SVector{2,Float64}, 100)

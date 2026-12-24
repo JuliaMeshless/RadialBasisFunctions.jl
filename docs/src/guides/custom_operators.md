@@ -119,8 +119,11 @@ maximum(abs, helm3(u) .- expected)
 
 !!! tip
     For an operator you reach for often, promote it to a first-class
-    [`AbstractOperator`](@ref) subtype: hold `k²` in the operator struct and give it
-    `(op::Helmholtz)(basis)` methods, exactly like the built-in `Laplacian` and `Partial`.
+    [`AbstractOperator`](@ref) subtype: hold `k²` in the operator struct and give it two
+    methods, `(op::Helmholtz)(basis::AbstractRadialBasis)` and
+    `(op::Helmholtz)(basis::MonomialBasis)`. The type annotation matters: without it the
+    call is ambiguous with the one on data points. Define
+    `RadialBasisFunctions.print_op(::Helmholtz)` to choose the name shown at the REPL.
     Then `Helmholtz(4.0)(points)` builds it with no captured globals at all — and, for this
     particular operator, it is identical to `(@operator ∇² + k² * f)(points)`.
 
@@ -136,4 +139,43 @@ built-in operators:
 op = my_ℒ(data; hermite=(is_boundary=is_boundary, bc=bcs, normals=normals))
 ```
 
+Neumann and Robin nodes need one more thing: a three-argument method `(x, xᵢ, normal)` on the action you return, giving ``\mathcal{L}`` applied to ``-\hat{n} \cdot \nabla\phi`` (the derivative along the normal, taken at `xᵢ`). The package's own functors all have it, so an action that combines them can forward the call. Dirichlet nodes need nothing extra.
+
 See [Boundary Conditions](@ref) for details.
+
+## Adding a Basis
+
+A new radial basis is a subtype of [`AbstractRadialBasis`](@ref) with an integer field `poly_deg` and a two-argument call. That is enough for [`Interpolator`](@ref) and [`regrid`](@ref). Each differential operator then needs the matching derivative functor:
+
+| Functor | Returns | Used by |
+|:---|:---|:---|
+| `∂(basis, dim)` | ``\partial\phi/\partial x_d`` | `partial`, `gradient`, `jacobian`, `directional`, `divergence`, `curl` |
+| `∂²(basis, dim)` | ``\partial^2\phi/\partial x_d^2`` | second-order `partial` |
+| `∇²(basis)` | ``\nabla^2\phi`` | `laplacian` |
+| `∇(basis)` | the gradient vector | Neumann and Robin nodes |
+| `H(basis)` | the Hessian matrix | `mixed_partial`, `hessian`, Neumann and Robin nodes |
+
+All derivatives are with respect to the first argument. The functors store the basis in the field `basis`, and the dimension in `dim`.
+
+```@example custom
+using RadialBasisFunctions: RadialBasisFunctions as RBF
+
+struct Multiquadric{T} <: AbstractRadialBasis
+    ε::T
+    poly_deg::Int
+end
+(b::Multiquadric)(x, xᵢ) = sqrt(1 + b.ε^2 * sum(abs2, x - xᵢ))
+
+(op::RBF.∂{<:Multiquadric})(x, xᵢ) =
+    op.basis.ε^2 * (x[op.dim] - xᵢ[op.dim]) / op.basis(x, xᵢ)
+
+function (op::RBF.∇²{<:Multiquadric})(x, xᵢ)
+    ε², φ = op.basis.ε^2, op.basis(x, xᵢ)
+    return ε² * length(x) / φ - ε²^2 * sum(abs2, x - xᵢ) / φ^3
+end
+
+mq = Multiquadric(2.0, 2)
+maximum(abs, laplacian(x; basis=mq)(u) .+ 2 .* u)  # ∇²u = -2u
+```
+
+Differentiating weight construction with Enzyme, and the shape-parameter gradient, are available only for the built-in bases.

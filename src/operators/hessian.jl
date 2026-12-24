@@ -55,7 +55,7 @@ function hessian(data::AbstractVector{<:AbstractVector}; kw...)
     return RadialBasisOperator(Hessian{Dim}(), data; kw...)
 end
 
-# Backward compatible positional signatures
+# Positional basis
 function hessian(data::AbstractVector{<:AbstractVector}, basis::AbstractRadialBasis; kw...)
     Dim = length(first(data))
     return RadialBasisOperator(Hessian{Dim}(), data; basis = basis, kw...)

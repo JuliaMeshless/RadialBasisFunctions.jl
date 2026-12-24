@@ -81,5 +81,9 @@ function strain_rate(data::AbstractVector{<:AbstractVector}, x::AbstractMatrix; 
     return op(x)
 end
 
+function strain_rate(data::AbstractVector{<:AbstractVector}, basis::AbstractRadialBasis; kw...)
+    return strain_rate(data; basis = basis, kw...)
+end
+
 # pretty printing
 print_op(::StrainRate) = "Strain Rate (ε = ½(∇u + (∇u)ᵀ))"

@@ -1,6 +1,6 @@
 using Test
 using RadialBasisFunctions
-using RadialBasisFunctions: Dirichlet, Neumann, Robin
+using RadialBasisFunctions: Dirichlet, Neumann, Robin, InteriorStencil, HermiteStencil, is_internal, α, β
 import RadialBasisFunctions as RBF
 
 @testset "BoundaryCondition" begin

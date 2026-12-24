@@ -25,6 +25,11 @@ op = (@operator ∇² + k² * f)(points; basis=PHS(5; poly_deg=3))
 """
 abstract type AbstractOperator{N} end
 
+"""
+    print_op(op::AbstractOperator) -> String
+
+Name shown for `op` when a built operator is displayed. Defaults to the type name.
+"""
 print_op(op::AbstractOperator) = string(nameof(typeof(op)))
 
 (op::AbstractOperator)(data::AbstractVector; kw...) = RadialBasisOperator(op, data; kw...)
@@ -186,8 +191,20 @@ end
 dim(op::RadialBasisOperator) = length(first(op.data))
 
 # caching
+"""
+    invalidate_cache!(op::RadialBasisOperator)
+
+Mark the weights stale, so the next use rebuilds them. Call it after moving `op.data` or
+`op.eval_points` in place. See also [`update_weights!`](@ref).
+"""
 invalidate_cache!(op::RadialBasisOperator) = op.valid_cache[] = false
 validate_cache!(op::RadialBasisOperator) = op.valid_cache[] = true
+"""
+    is_cache_valid(op::RadialBasisOperator)
+
+Whether the stored weights are current, i.e. not marked stale by
+`RadialBasisFunctions.invalidate_cache!`. Mutated points are not detected.
+"""
 is_cache_valid(op::RadialBasisOperator) = op.valid_cache[]
 
 """

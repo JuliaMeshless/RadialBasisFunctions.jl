@@ -29,6 +29,9 @@ Breaking release: operator weights moved from `SparseMatrixCSC` to stencil-wise 
 
 - **`RBFLayer` is exported and takes a basis instance.** `RBFLayer(2, 50, 1; basis = IMQ(3.0))` replaces `basis_type = IMQ, init_shape = 3.0`, and `Base.get_extension` is no longer needed. Any basis with a method on squared distances works, and the layer can be differentiated by backends that reject mutation, such as Zygote.
 
+- **`∂virtual` uses a forward difference in both forms** unless `backward = true`. The form without `eval_points` used to default to backward.
+- **Internal names are no longer exported**: `α`, `β`, `Internal`, `is_internal`, `HermiteStencilData`, `update_hermite_stencil_data!`, `classify_stencil` and the stencil types.
+
 ### Fixed
 
 - **Silently wrong AD gradients through weight construction**: second-order `Partial` used the gradient of the first derivative, and evaluation-point gradients were wrong for `poly_deg ≥ 3`. Both now match finite differences for every built-in basis.
@@ -58,6 +61,11 @@ Breaking release: operator weights moved from `SparseMatrixCSC` to stencil-wise 
 
 ### Added
 
+- Every operator constructor accepts the basis positionally or by keyword and has a one-shot form that takes the field; `Interpolator` accepts `basis` as a keyword.
+- `custom(data) do basis ... end`, and callable structs as custom operators.
+- A coordinate matrix passed as points gets an error that shows the conversion.
+- `@operator` works without importing the operator types, and accepts `-∇ ⋅ (κ * ∇)`.
+- Docstrings for every exported name, `public` declarations for supported unexported names, and a guide to adding a basis.
 - `op * x`, `size(op, d)`, `op'` and `transpose(op)`.
 - `StencilWeights` ELL weight storage with a row-parallel apply kernel — `Threads.@threads` + SIMD on CPU (with a serial fast path below ~4k rows), a KernelAbstractions kernel on GPU backends — plus a deterministic transpose-map adjoint apply (`W' * x` gathers through a precomputed `EllSparse.TransposeMap`; no atomics, GPU-capable, also the AD pullback path), `Matrix`/`sparse` conversions, stencil-preserving algebra (`+`, `-`, scalar scaling, `Diagonal *`; mixing with sparse matrices stays sparse), and `Adapt` support that moves the value, index, and transpose-map arrays to the device — shared once across gradient-family components — so `cu(op)` evaluation now genuinely runs on the GPU (weight *building* remains CPU-only, [#88]).
 - `sparse(op)` / `SparseMatrixCSC(op)` interop conversions. Dirichlet identity rows convert back to single-entry rows exactly as the old storage stored them.

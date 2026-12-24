@@ -21,7 +21,18 @@ function (m::MonomialBasis{Dim, Deg})(x) where {Dim, Deg}
 end
 (m::MonomialBasis)(b, x) = m.f(b, x)
 
+"""
+    degree(basis::MonomialBasis)
+
+Polynomial degree of the basis.
+"""
 degree(::MonomialBasis{Dim, Deg}) where {Dim, Deg} = Deg
+"""
+    dim(basis::MonomialBasis)
+    dim(op::RadialBasisOperator)
+
+Spatial dimension.
+"""
 dim(::MonomialBasis{Dim, Deg}) where {Dim, Deg} = Dim
 
 function _constant_monomial_basis(b, x)

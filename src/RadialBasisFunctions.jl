@@ -29,11 +29,8 @@ include("stencil_weights.jl")
 export StencilWeights
 
 include("solve/types.jl")
-export BoundaryCondition, Internal
-export α, β, is_dirichlet, is_neumann, is_robin, is_internal
-export HermiteStencilData, update_hermite_stencil_data!
-export InteriorStencil, BoundaryStencil, HermiteStencil
-export classify_stencil
+export BoundaryCondition
+export is_dirichlet, is_neumann, is_robin
 
 include("solve/assembly.jl")
 include("solve/validation.jl")
@@ -120,6 +117,18 @@ export RBFLayer
 function __init__()
     Base.Experimental.register_error_hint(_rbf_layer_hint, MethodError)
     return nothing
+end
+
+# Supported API that is not exported: Dirichlet, Neumann and Robin because downstream
+# physics packages export their own, the rest because the names are generic or only needed
+# to extend the package
+@static if VERSION >= v"1.11"
+    eval(
+        Expr(
+            :public, :Dirichlet, :Neumann, :Robin, :EllSparse, :invalidate_cache!,
+            :print_op, :print_basis, :∂, :∇, :∂², :∇², :H, :∂mixed,
+        )
+    )
 end
 
 # Some consts and aliases

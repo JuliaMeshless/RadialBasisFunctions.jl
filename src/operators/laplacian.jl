@@ -34,9 +34,19 @@ See also: [`partial`](@ref), [`gradient`](@ref), [`directional`](@ref)
 """
 laplacian(data::AbstractVector; kw...) = RadialBasisOperator(Laplacian(), data; kw...)
 
-# Backward compatible positional signatures
+# Positional basis
 function laplacian(data::AbstractVector, basis::AbstractRadialBasis; kw...)
     return RadialBasisOperator(Laplacian(), data; basis = basis, kw...)
+end
+
+"""
+    laplacian(data, x; basis=PHS(3; poly_deg=2), k, adjl)
+
+One-shot convenience function that creates a Laplacian operator and applies it to field `x`.
+For repeated evaluations, build the operator once and call it.
+"""
+function laplacian(data::AbstractVector, x::AbstractArray{<:Number}; kw...)
+    return laplacian(data; kw...)(x)
 end
 
 # pretty printing

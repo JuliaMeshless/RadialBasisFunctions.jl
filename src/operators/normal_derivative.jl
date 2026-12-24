@@ -28,6 +28,12 @@ function normal_derivative(data::AbstractVector, normals::AbstractVector; kw...)
     return directional(data, n̂; kw...)
 end
 
+function normal_derivative(
+        data::AbstractVector, normals::AbstractVector, basis::AbstractRadialBasis; kw...
+    )
+    return normal_derivative(data, normals; basis = basis, kw...)
+end
+
 """
     normal_derivative(data, normals, x; basis=PHS(3; poly_deg=2), k, adjl)
 
@@ -36,7 +42,7 @@ One-shot convenience function that creates a normal derivative operator and appl
 For repeated evaluations on the same points, prefer creating the operator once with
 [`normal_derivative(data, normals)`](@ref) and calling it via functor syntax `op(x)`.
 """
-function normal_derivative(data::AbstractVector, normals::AbstractVector, x; kw...)
+function normal_derivative(data::AbstractVector, normals::AbstractVector, x::AbstractArray{<:Number}; kw...)
     op = normal_derivative(data, normals; kw...)
     return op(x)
 end

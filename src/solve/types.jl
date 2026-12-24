@@ -28,15 +28,50 @@ end
 β(bc::BoundaryCondition) = bc.β
 
 # Predicates
+"""
+    is_dirichlet(bc::BoundaryCondition)
+
+Whether `bc` is `Dirichlet()`: α = 1 and β = 0.
+"""
 is_dirichlet(bc::BoundaryCondition) = isone(bc.α) && iszero(bc.β)
+
+"""
+    is_neumann(bc::BoundaryCondition)
+
+Whether `bc` is `Neumann()`: α = 0 and β = 1. A scaled condition such as `Robin(0, 2)` is not.
+"""
 is_neumann(bc::BoundaryCondition) = iszero(bc.α) && isone(bc.β)
+
+"""
+    is_robin(bc::BoundaryCondition)
+
+Whether both coefficients of `bc` are nonzero.
+"""
 is_robin(bc::BoundaryCondition) = !iszero(bc.α) && !iszero(bc.β)
 is_internal(bc::BoundaryCondition) = iszero(bc.α) && iszero(bc.β)
 
 # Constructors
+"""
+    Dirichlet()
+
+The condition `u = g`, for the `bc` field of the `hermite` keyword. Not exported: use
+`using RadialBasisFunctions: Dirichlet, Neumann, Robin`.
+"""
 Dirichlet((::Type{T}) = Float64) where {T <: Real} = BoundaryCondition(one(T), zero(T))
+"""
+    Neumann()
+
+The condition `∂ₙu = g`, with the derivative along the supplied normal. Not exported; see
+`Dirichlet`.
+"""
 Neumann((::Type{T}) = Float64) where {T <: Real} = BoundaryCondition(zero(T), one(T))
+"""
+    Robin(α, β)
+
+The condition `αu + β∂ₙu = g`. Not exported; see `Dirichlet`.
+"""
 Robin(α::Real, β::Real) = BoundaryCondition(α, β)
+# Placeholder for interior points inside a stencil; not a condition users can impose
 Internal((::Type{T}) = Float64) where {T <: Real} = BoundaryCondition(zero(T), zero(T))
 
 # ============================================================================

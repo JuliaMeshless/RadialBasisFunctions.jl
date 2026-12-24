@@ -72,5 +72,9 @@ function divergence(data::AbstractVector{<:AbstractVector}, x::AbstractMatrix; k
     return op(x)
 end
 
+function divergence(data::AbstractVector{<:AbstractVector}, basis::AbstractRadialBasis; kw...)
+    return divergence(data; basis = basis, kw...)
+end
+
 # pretty printing
 print_op(::Divergence) = "Divergence (∇⋅)"
