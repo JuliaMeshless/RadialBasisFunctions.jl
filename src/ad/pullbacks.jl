@@ -1,8 +1,6 @@
 #=
-Shared AD utilities that depend on operator types (Partial, Laplacian).
-
-Must be included AFTER operator definitions since it dispatches on Partial/Laplacian types.
-Used by the Enzyme extension via import.
+Pullbacks of weight construction and operator evaluation, built from the pieces in the
+rest of this folder and called by the Enzyme extension.
 =#
 
 """

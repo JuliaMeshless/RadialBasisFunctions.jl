@@ -36,7 +36,7 @@ end
 end
 
 @testset "Different Evaluation Points" begin
-    x2 = SVector{2}.(HaltonPoint(2)[1:N])
+    x2 = map(p -> 0.1 .+ 0.8 .* p, x[1:500])
     ∇² = laplacian(x; eval_points = x2, basis = PHS(3; poly_deg = 4))
     @test mean_percent_error(∇²(y), ∇²f.(x2)) < 10
 end

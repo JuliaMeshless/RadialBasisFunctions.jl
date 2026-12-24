@@ -5,8 +5,8 @@ SUITE — AirspeedVelocity CI is CPU-only; this needs real CUDA hardware.
 
 Run from the repo root on a CUDA machine with CUDA.jl available next to this package:
 
-    julia --project=. --startup-file=no -e 'using Pkg; Pkg.add("CUDA")'   # once
-    julia --project=. --startup-file=no benchmark/sell_gpu.jl
+    julia --project=@rbf-gpu --startup-file=no -e 'using Pkg; Pkg.develop(path="."); Pkg.add(["CUDA", "BenchmarkTools"])'   # once, in a shared environment
+    julia --project=@rbf-gpu --startup-file=no benchmark/sell_gpu.jl
 
 Expected: SELL-32 wins the forward matvec on GPU (warp-coalesced reads; SELL-1 strides
 by k), while CPU results (benchmark/benchmarks.jl "eval (SELL-1/32)") show the

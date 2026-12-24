@@ -133,9 +133,9 @@ Defines shared types used throughout the solve system.
 Contains all mathematical operations for building stencils. **No I/O, no parallelism** — fully testable in isolation.
 
 **Key functions:**
-- `_build_stencil!(A, b, ℒrbf, ℒmon, data, eval_point, basis, mon, k)` — Assembles and solves local system
+- `_build_stencil!(λ, A, b, ℒrbf, ℒmon, data, eval_point, basis, mon, k)` — Assembles and solves local system
 - `_build_collocation_matrix!(A, data, basis, mon, k)` — Fills the collocation matrix
-- `_build_rhs!(b, ℒrbf, ℒmon, data, eval_point, basis, k)` — Builds RHS vector
+- `_build_rhs!(b, ℒrbf, ℒmon, data, eval_point, basis, mon, k)` — Builds RHS vector
 
 **When to modify:** Changing stencil mathematics or adding new RBF formulations.
 
@@ -143,7 +143,7 @@ Contains all mathematical operations for building stencils. **No I/O, no paralle
 
 ### Layer 2: `execution.jl` — Parallel Execution
 
-Handles memory management and parallel kernel execution via KernelAbstractions.jl.
+Handles memory management and the threaded loop over stencils. `validation.jl` beside it holds the size check, the polynomial-reproduction check and `StencilError`.
 
 **Key functions:**
 - `build_stencil_weights(...)` — Main orchestrator: allocates, runs a threaded loop over chunks of stencils, returns `StencilWeights`
@@ -165,6 +165,16 @@ Public-facing entry points that operators call to build weights.
 - `_build_weights(...; centered, device)` — Routes to the stencil solves
 
 **When to modify:** Adding new operator entry points or changing routing logic.
+
+---
+
+### Alongside: `src/ad/` — Derivatives of the Build
+
+Hand-written derivatives of weight construction and evaluation, with no dependency on an AD package. `forward_cache.jl` repeats the build while keeping each factorization, `backward.jl` differentiates one stencil, and `pullbacks.jl` holds the loops the Enzyme extension calls.
+
+Stencils are solved in coordinates relative to their evaluation point, for translation-invariant operators. Besides keeping the monomials well scaled far from the origin, this makes the polynomial right-hand side a constant, so the evaluation point enters only through the shifted data.
+
+**When to modify:** Any change to the math in `assembly.jl` or to a basis derivative needs its counterpart here.
 
 ---
 
