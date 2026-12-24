@@ -31,7 +31,9 @@ end
     @test y_mat[:, 1] ≈ ∇.weights[1] * z
     @test y_mat[:, 2] ≈ ∇.weights[2] * z
 
-    @test ∇ ⋅ z ≈ (∇.weights[1] * z) .+ (∇.weights[2] * z)
+    @test ∇ ⋅ hcat(z, 2z) ≈ (∇.weights[1] * z) .+ (∇.weights[2] * 2z)
+    @test ∇ ⋅ hcat(z, 2z) ≈ divergence(x)(hcat(z, 2z))
+    @test_throws DimensionMismatch ∇(zeros(N, 3), z)
 end
 
 @testset "Operator Update" begin
@@ -98,6 +100,15 @@ end
     # size and eltype
     @test size(∂) == size(∂.weights)
     @test eltype(∂) == eltype(∂.weights)
+    @test size(∂, 1) == N
+    @test ∂ * z == ∂(z)
+    @test ∂' * z == ∂.weights' * z
+
+    # Multi-matrix operators: application works, single-matrix queries do not exist
+    ∇ = gradient(x)
+    @test eltype(∇) == Float64
+    @test mul!(zeros(N, 2), ∇, z) == ∇(z)
+    @test_throws MethodError size(divergence(x))
 end
 
 @testset "Printing" begin
@@ -115,5 +126,6 @@ end
     # operator with traits shown
     ∇² = laplacian(x)
     r_lap = repr(∇²)
-    @test contains(r_lap, "├─Properties: self-adjoint")
+    # The weights are not symmetric, so the display must not suggest they are
+    @test !contains(r_lap, "self-adjoint")
 end

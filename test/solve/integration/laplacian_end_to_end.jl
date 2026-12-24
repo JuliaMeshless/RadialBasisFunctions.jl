@@ -22,7 +22,6 @@ import RadialBasisFunctions as RBF
     basis_phs = RBF.PHS(3; poly_deg = 2)
     mon = RBF.MonomialBasis(2, 2)
 
-    k = RBF.autoselect_k(domain_2d, basis_phs)
     adjl = RBF.find_neighbors(domain_2d, 15)
 
     boundary_conditions = setup_test_boundary_conditions(domain_2d, is_boundary, RBF)
@@ -38,7 +37,6 @@ import RadialBasisFunctions as RBF
         laplacian_op,
         domain_2d;
         basis = basis_phs,
-        k = k,
         adjl = adjl,
         hermite = (is_boundary = is_boundary, bc = boundary_conditions, normals = normals),
     )

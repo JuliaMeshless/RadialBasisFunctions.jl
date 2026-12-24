@@ -1,4 +1,5 @@
 using RadialBasisFunctions
+import RadialBasisFunctions as RBF
 using StaticArraysCore
 using LinearAlgebra
 using Statistics
@@ -236,4 +237,59 @@ end
     yl = zeros(length(pts))
     lap_sum(yl, q)
     @test isapprox(yl, lap_sum(q); rtol = 1.0e-10)
+end
+
+@testset "compositions with directional and virtual terms" begin
+    q = quadratic.(pts)
+    v = [0.4, -1.1]
+    varying = map(p -> SVector(p[2], 1 - p[1]), pts)
+    lap = laplacian(pts)
+    cases = (
+        (Laplacian() + Directional{2}(v), lap(q) + directional(pts, v)(q)),
+        (2 * Directional{2}(varying), 2 * directional(pts, varying)(q)),
+        (Laplacian() - Directional{2}(varying), lap(q) - directional(pts, varying)(q)),
+        (2 * VirtualPartial(1, 1.0e-3, true), 2 * ∂virtual(pts, 1, 1.0e-3; backward = true)(q)),
+    )
+    for (ℒ, expected) in cases
+        op = ℒ(pts)
+        @test op(q) ≈ expected
+        # Rebuilding used to throw for anything containing these operators
+        update_weights!(op)
+        @test op(q) ≈ expected
+    end
+end
+
+@testset "incompatible built operators are rejected" begin
+    adjl = find_neighbors(pts, 12)
+    other = map(p -> p .+ 0.01, pts)
+    @test_throws "evaluation points" regrid(pts, pts; adjl) + regrid(pts, other; adjl)
+    @test_throws "different bases" partial(pts, 1, 1) + partial(pts, 1, 2; basis = PHS(5))
+    @test_throws "matrix per dimension" laplacian(pts) + divergence(pts)
+end
+
+@testset "per-point directions follow the evaluation points" begin
+    targets = map(p -> 0.1 .+ 0.8 .* p, pts[1:20])
+    dirs = map(p -> SVector(p[2], 1 - p[1]), targets)
+    op = normal_derivative(pts, dirs; eval_points = targets)
+    ∇q = gradient(pts; eval_points = targets)(quadratic.(pts))
+    n = map(d -> d / hypot(d...), dirs)
+    @test op(quadratic.(pts)) ≈ map(i -> ∇q[i, 1] * n[i][1] + ∇q[i, 2] * n[i][2], 1:20)
+    @test_throws DomainError directional(pts, dirs)
+end
+
+struct Biharmonicish <: AbstractOperator{0} end
+(::Biharmonicish)(basis::RBF.AbstractBasis) = RBF.∇²(basis)
+
+@testset "a minimal user-defined operator works and prints" begin
+    op = Biharmonicish()(pts)
+    @test op(quadratic.(pts)) ≈ laplacian(pts)(quadratic.(pts))
+    @test contains(repr(op), "Biharmonicish")
+    @test ismissing(derivative_order(op.ℒ))
+end
+
+@testset "constructor argument checks" begin
+    @test_throws "points are 2D" partial(pts, 1, 3)
+    @test_throws "disagrees with adjl" laplacian(pts; adjl = find_neighbors(pts, 12), k = 20)
+    @test_throws "is_boundary" laplacian(pts; hermite = (; is_boundary = falses(length(pts))))
+    @test_throws DimensionMismatch divergence(pts)(ones(length(pts), 3))
 end

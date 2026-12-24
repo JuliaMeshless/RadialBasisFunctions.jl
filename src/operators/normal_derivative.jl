@@ -8,7 +8,7 @@ convenience wrapper around [`directional`](@ref).
 
 # Arguments
 - `data`: Vector of data points
-- `normals`: Normal vectors at each point (will be normalized)
+- `normals`: Normal vectors, one per evaluation point (will be normalized)
 
 # Keyword Arguments
 $(KWARG_DOCS)

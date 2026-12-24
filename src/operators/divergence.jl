@@ -17,6 +17,7 @@ _alloc_output(::Divergence, x, ::Type{T}, n) where {T} = similar(x, T, n)
 
 # In-place
 function _eval_op(op::RadialBasisOperator{<:Divergence}, y::AbstractVector, x::AbstractMatrix)
+    _check_vector_field(op, x)
     D = length(op.weights)
     T = eltype(y)
     mul!(y, op.weights[1], view(x, :, 1))

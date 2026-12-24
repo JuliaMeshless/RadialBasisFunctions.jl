@@ -19,6 +19,7 @@ _alloc_output(::RotationRate{Dim}, x, ::Type{T}, n) where {Dim, T} = similar(x, 
 function _eval_op(
         op::RadialBasisOperator{<:RotationRate}, y::AbstractArray{<:Any, 3}, x::AbstractMatrix
     )
+    _check_vector_field(op, x)
     D = length(op.weights)
     T = eltype(y)
     half = T(0.5)
