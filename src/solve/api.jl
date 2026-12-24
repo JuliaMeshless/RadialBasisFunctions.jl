@@ -172,7 +172,8 @@ function _build_weights(
     boundary_data = BoundaryData(
         is_boundary,
         BoundaryCondition{TD}[BoundaryCondition(TD(α(bc)), TD(β(bc))) for bc in boundary_conditions],
-        map(n -> TD.(n), normals),
+        # `map` over an empty vector has no element type to go by
+        isempty(normals) ? similar(data, 0) : map(n -> TD.(n), normals),
     )
     return build_stencil_weights(
         data,
