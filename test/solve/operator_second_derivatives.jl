@@ -1,6 +1,6 @@
 """
 Unit tests for the applied-operator second derivatives used by the AD backward pass
-(src/solve/operator_second_derivatives.jl).
+(src/ad/operator_second_derivatives.jl).
 
 The gradients of ℒφ are hand-written per basis, so each is pinned against
 ForwardDiff of the corresponding ∇² functor — in both 2D and 3D, since the
