@@ -1,29 +1,45 @@
+using StaticArraysCore: StaticVector
+
 # GPU → CPU conversion for KDTree compatibility
 _to_cpu(x::Vector) = x
 _to_cpu(x::AbstractVector) = Array(x)
 
-function find_neighbors(data::AbstractVector, k::Int)
-    cpu_data = _to_cpu(data)
-    tree = KDTree(cpu_data)
-    adjl, _ = knn(tree, cpu_data, k, true)
-    return adjl
-end
+"""
+    find_neighbors(data, k)
+    find_neighbors(data, eval_points, k)
 
-function find_neighbors(data::AbstractVector, eval_points::AbstractVector, k::Int)
-    cpu_data = _to_cpu(data)
+Indices into `data` of the `k` nearest neighbors of each evaluation point (default: of each
+data point), nearest first. Returns a vector of index vectors, the `adjl` accepted by every
+operator constructor.
+"""
+find_neighbors(data::AbstractVector, k::Integer) = find_neighbors(data, data, k)
+
+function find_neighbors(data::AbstractVector, eval_points::AbstractVector, k::Integer)
+    _get_vector_dim(data)
+    1 <= k <= length(data) || throw(
+        ArgumentError("k = $k neighbors requested from $(length(data)) data points")
+    )
     cpu_eval = _to_cpu(eval_points)
-    tree = KDTree(cpu_data)
-    adjl, _ = knn(tree, cpu_eval, k, true)
+    tree = KDTree(_to_cpu(data))
+    adjl = Vector{Vector{Int}}(undef, length(cpu_eval))
+    chunk_size = max(1, cld(length(cpu_eval), 4 * Threads.nthreads()))
+    Threads.@threads for range in collect(Iterators.partition(eachindex(cpu_eval), chunk_size))
+        adjl[range] = first(knn(tree, cpu_eval[range], Int(k), true))
+    end
     return adjl
 end
 
-# Helper function to get vector dimension without scalar indexing
-function _get_vector_dim(::Type{SVector{N, T}}) where {N, T}
-    return N
-end
-
-function _get_vector_dim(data::AbstractVector)
-    return _get_vector_dim(eltype(data))
+# Dimension from the element type, so device arrays are never scalar-indexed
+_get_vector_dim(data::AbstractVector) = _get_vector_dim(eltype(data))
+_get_vector_dim(::Type{<:StaticVector{N, <:AbstractFloat}}) where {N} = N
+function _get_vector_dim(::Type{P}) where {P}
+    throw(
+        ArgumentError(
+            "points must be a vector of floating-point static vectors, such as " *
+                "Vector{SVector{2, Float64}}; got elements of type $P. Convert with " *
+                "`SVector{D, Float64}.(points)`."
+        )
+    )
 end
 
 """

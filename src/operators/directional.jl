@@ -122,6 +122,7 @@ function _build_weights(
         is_boundary,
         boundary_conditions,
         normals;
+        centered = true,
         device = device,
     )
 

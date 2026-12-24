@@ -20,7 +20,7 @@ See also: [`IMQ`](@ref), [`Gaussian`](@ref)
 """
 function PHS(n::T = 3; poly_deg::T = 2) where {T <: Int}
     check_poly_deg(poly_deg)
-    if iseven(n) || n > 7
+    if n ∉ (1, 3, 5, 7)
         throw(
             ArgumentError(
                 "n must be 1, 3, 5, or 7 (got n=$n). Use PHS(3) for cubic or PHS(5) for quintic.",
@@ -39,6 +39,9 @@ end #===========================================================================
     struct PHS1{T<:Int} <: AbstractPHS
 
 Polyharmonic spline radial basis function:``ϕ(r) = r``
+
+Its second derivatives are singular at the nodes, so second-order operators built on it
+reproduce polynomials but converge poorly. Prefer `PHS(3)` or higher for them.
 """
 struct PHS1{T <: Int} <: AbstractPHS
     poly_deg::T
@@ -50,29 +53,33 @@ end
 (phs::PHS1)(r2) = sqrt(r2)
 (phs::PHS1)(x, xᵢ) = phs(sqeuclidean(x, xᵢ))
 
+# The derivatives of r are singular or undefined at r = 0. Taking them as zero keeps the
+# coincident-point entry finite, which leaves the weights polynomial-exact.
+_inv_or_zero(r) = iszero(r) ? zero(r) : inv(r)
+
 # ∂ - first partial derivative
 function (op::∂{<:PHS1})(x, xᵢ)
     r = euclidean(x, xᵢ)
-    return (x[op.dim] - xᵢ[op.dim]) / (r + avoid_inf(r))
+    return (x[op.dim] - xᵢ[op.dim]) * _inv_or_zero(r)
 end
 
 function (op::∂{<:PHS1})(x, xᵢ, normal)
     r = euclidean(x, xᵢ)
     dot_normal = LinearAlgebra.dot(normal, x .- xᵢ)
-    return -normal[op.dim] / (r + avoid_inf(r)) +
-        dot_normal * (x[op.dim] - xᵢ[op.dim]) / (r^3 + avoid_inf(r))
+    return -normal[op.dim] * _inv_or_zero(r) +
+        dot_normal * (x[op.dim] - xᵢ[op.dim]) * _inv_or_zero(r^3)
 end
 
 # ∇ - gradient
 function (op::∇{<:PHS1})(x, xᵢ)
     r = euclidean(x, xᵢ)
-    return (x .- xᵢ) / (r + avoid_inf(r))
+    return (x .- xᵢ) * _inv_or_zero(r)
 end
 
 function (op::∇{<:PHS1})(x, xᵢ, normal)
     r = euclidean(x, xᵢ)
     dot_normal = LinearAlgebra.dot(normal, x .- xᵢ)
-    return -normal / (r + avoid_inf(r)) + dot_normal * (x .- xᵢ) / (r^3 + avoid_inf(r))
+    return -normal * _inv_or_zero(r) + dot_normal * (x .- xᵢ) * _inv_or_zero(r^3)
 end
 
 # H - Hessian matrix
@@ -85,7 +92,7 @@ function (op::H{<:PHS1})(x, xᵢ)
     return StaticArraysCore.SMatrix{N, N, T}(
         ntuple(N * N) do k
             i, j = divrem(k - 1, N) .+ 1
-            T(i == j) / (r + avoid_inf(r)) - Δ[i] * Δ[j] / (r^3 + avoid_inf(r))
+            T(i == j) * _inv_or_zero(r) - Δ[i] * Δ[j] * _inv_or_zero(r^3)
         end,
     )
 end
@@ -94,7 +101,7 @@ end
 function (op::∂²{<:PHS1})(x, xᵢ)
     r = euclidean(x, xᵢ)
     r² = sqeuclidean(x, xᵢ)
-    return (-(x[op.dim] - xᵢ[op.dim])^2 + r²) / (r^3 + avoid_inf(r))
+    return (-(x[op.dim] - xᵢ[op.dim])^2 + r²) * _inv_or_zero(r^3)
 end
 
 function (op::∂²{<:PHS1})(x, xᵢ, normal)
@@ -102,22 +109,22 @@ function (op::∂²{<:PHS1})(x, xᵢ, normal)
     n_d = normal[op.dim]
     Δ_d = x[op.dim] - xᵢ[op.dim]
     dot_normal = LinearAlgebra.dot(normal, x .- xᵢ)
-    return (2 * n_d * Δ_d + dot_normal) / (r^3 + avoid_inf(r)) -
-        3 * Δ_d^2 * dot_normal / (r^5 + avoid_inf(r))
+    return (2 * n_d * Δ_d + dot_normal) * _inv_or_zero(r^3) -
+        3 * Δ_d^2 * dot_normal * _inv_or_zero(r^5)
 end
 
 # ∇² - Laplacian: Δrᵏ = k(k+d−2)·r^(k−2) in d dimensions
 function (op::∇²{<:PHS1})(x, xᵢ)
     d = length(x)
     r = euclidean(x, xᵢ)
-    return (d - 1) / (r + avoid_inf(r))
+    return (d - 1) * _inv_or_zero(r)
 end
 
 function (op::∇²{<:PHS1})(x, xᵢ, normal)
     d = length(x)
     r = euclidean(x, xᵢ)
     dot_normal = LinearAlgebra.dot(normal, x .- xᵢ)
-    return (d - 1) * dot_normal / (r^3 + avoid_inf(r))
+    return (d - 1) * dot_normal * _inv_or_zero(r^3)
 end #==============================================================================# #==============================================================================#
 
 #                                    PHS3                                      #

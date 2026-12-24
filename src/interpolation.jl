@@ -24,6 +24,13 @@ function Interpolator(x, y, basis::B = PHS()) where {B <: AbstractRadialBasis}
     dim = length(first(x))
     k = length(x)  # number of data in influence/support domain
     npoly = binomial(dim + basis.poly_deg, basis.poly_deg)
+    _check_stencil_size(k, dim, basis.poly_deg)
+    allunique(x) || throw(
+        ArgumentError(
+            "interpolation points must be distinct; two points at the same location make " *
+                "the system singular"
+        )
+    )
     n = k + npoly
     mon = MonomialBasis(dim, basis.poly_deg)
     data_type = promote_type(eltype(first(x)), eltype(y))
@@ -33,6 +40,7 @@ function Interpolator(x, y, basis::B = PHS()) where {B <: AbstractRadialBasis}
     # Bunch-Kaufman as in _solve_system!: A is symmetric indefinite (zero polynomial
     # block), and generic `A \ b` hits Union-typed factorize(), breaking Enzyme (#150)
     w = bunchkaufman!(A, true) \ b
+    all(isfinite, w) || throw(SingularException(0))
     return Interpolator(x, y, w[1:k], w[(k + 1):end], basis, mon)
 end
 

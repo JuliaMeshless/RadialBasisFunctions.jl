@@ -7,7 +7,7 @@ using Test
 using ForwardDiff
 
 @testset "MonomialBasis - Basic functionality" begin
-    @test_throws ArgumentError RadialBasisFunctions.ℒMonomialBasis(1, -1, identity)
+    @test_throws ArgumentError RadialBasisFunctions.ℒMonomialBasis(1, -2, identity)
     m = RadialBasisFunctions.ℒMonomialBasis(1, 0, identity)
     @test repr(m) == "ℒMonomialBasis of degree 0 in 1 dimensions"
 end

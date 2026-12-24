@@ -67,7 +67,11 @@ Work through these in order:
    basis = IMQ(0.1)
    ```
 
-## `SingularException` or an ill-conditioned system
+## `StencilError` or an ill-conditioned system
+
+`StencilError` names the evaluation point whose stencil has no usable solution, and the data
+points in that stencil. It is thrown both for singular systems and for near-singular ones
+whose weights would fail to differentiate polynomials correctly.
 
 1. **Duplicate or near-duplicate points.** Two points at (nearly) the same location make
    the collocation matrix singular. Detect them with a `KDTree` and remove them.
@@ -80,5 +84,5 @@ Work through these in order:
    basis = PHS(3; poly_deg = 1)
    ```
 
-   As a rule of thumb, keep `poly_deg ≤ (k - 1) / dim` so the polynomial block stays
-   determined.
+   A stencil needs at least `binomial(poly_deg + dim, dim)` points — 6 for quadratics in
+   2D, 10 in 3D — and the default is twice that. Fewer throws an `ArgumentError`.

@@ -31,7 +31,10 @@ function _build_weights(ℒ, data, eval_points, adjl, basis; device = CPU())
     ℒmon = ℒ(mon)
     ℒrbf = ℒ(basis)
 
-    return _build_weights(data, eval_points, adjl, basis, ℒrbf, ℒmon, mon; device = device)
+    return _build_weights(
+        data, eval_points, adjl, basis, ℒrbf, ℒmon, mon;
+        centered = _translation_invariant(ℒ), device = device,
+    )
 end
 
 # ============================================================================
@@ -40,13 +43,13 @@ end
 
 """
     _build_weights(data, eval_points, adjl, basis, ℒrbf, ℒmon, mon;
-                  batch_size=10, device=CPU())
+                  centered=false, device=CPU())
 
 Build weights for interior-only problems (no boundary conditions).
 Creates empty BoundaryData to indicate all interior points.
 """
 function _build_weights(
-        data, eval_points, adjl, basis, ℒrbf, ℒmon, mon; batch_size::Int = 10, device = CPU()
+        data, eval_points, adjl, basis, ℒrbf, ℒmon, mon; centered::Bool = false, device = CPU()
     )
     # Create empty boundary data for interior-only case
     TD = eltype(first(data))
@@ -55,7 +58,7 @@ function _build_weights(
     normals = similar(data, 0)
     boundary_data = BoundaryData(is_boundary, boundary_conditions, normals)
 
-    return build_weights_kernel(
+    return build_stencil_weights(
         data,
         eval_points,
         adjl,
@@ -64,7 +67,7 @@ function _build_weights(
         ℒmon,
         mon,
         boundary_data;
-        batch_size = batch_size,
+        centered = centered,
         device = device,
     )
 end
@@ -118,7 +121,7 @@ end
 """
     _build_weights(data, eval_points, adjl, basis, ℒrbf, ℒmon, mon,
                   is_boundary, boundary_conditions, normals;
-                  batch_size=10, device=CPU())
+                  centered=false, device=CPU())
 
 Build weights for problems with boundary conditions using Hermite interpolation.
 Exact allocation: Dirichlet points get single entry, others get full stencil.
@@ -134,7 +137,7 @@ function _build_weights(
         is_boundary::AbstractVector{Bool},
         boundary_conditions::AbstractVector{<:BoundaryCondition},
         normals::AbstractVector{<:AbstractVector};
-        batch_size::Int = 10,
+        centered::Bool = false,
         device = CPU(),
     )
     # Dirichlet identity rows assume eval index i IS data index i (both classification
@@ -152,7 +155,7 @@ function _build_weights(
     _validate_boundary_inputs(data, is_boundary, boundary_conditions, normals)
     _check_normal_form_support(ℒrbf, basis, data, boundary_conditions, normals)
     boundary_data = BoundaryData(is_boundary, boundary_conditions, normals)
-    return build_weights_kernel(
+    return build_stencil_weights(
         data,
         eval_points,
         adjl,
@@ -161,7 +164,7 @@ function _build_weights(
         ℒmon,
         mon,
         boundary_data;
-        batch_size = batch_size,
+        centered = centered,
         device = device,
     )
 end
@@ -203,6 +206,7 @@ function _build_weights(
         is_boundary,
         boundary_conditions,
         normals;
+        centered = _translation_invariant(ℒ),
         device = device,
     )
 end

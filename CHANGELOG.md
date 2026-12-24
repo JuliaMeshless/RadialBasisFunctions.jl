@@ -18,6 +18,20 @@ Breaking release: operator weights moved from `SparseMatrixCSC` to stencil-wise 
 - **AD losses over built weights read `parent`.** `sum(W.nzval .^ 2)` becomes `sum(parent(W) .^ 2)` — the cotangent lands directly in the stencil-major value matrix, which also simplified both AD extensions.
 - **Stricter input validation.** A user-supplied ragged `adjl` (stencils of differing lengths) now throws `ArgumentError` instead of silently corrupting the weight buffers, and Hermite (boundary-condition) operators require `eval_points` to be the same point set as `data` — previously that combination produced silently wrong identity rows or a `BoundsError`.
 
+- **Unsolvable stencils throw instead of returning numbers.** A stencil with fewer points than polynomial terms throws an `ArgumentError`, and a singular or near-singular one throws the new `StencilError`, which names the evaluation point and its neighbors. Previously these surfaced as a `SingularException` at best, and usually as silently wrong weights. `Interpolator` likewise rejects too few points and duplicates.
+- **Points must be floating-point static vectors**, with an error that says so.
+
+### Fixed
+
+- Accuracy no longer degrades away from the origin: stencils are solved in coordinates relative to their evaluation point. A Laplacian on UTM-sized coordinates was off by order one.
+- `laplacian` with `PHS(1)` returned garbage (weights near 1e18); it now matches the sum of its second partials.
+- `poly_deg = -1` works, as documented.
+- `PHS(-1)` no longer builds a `PHS7`; `IMQ` and `Gaussian` validate `poly_deg` and reject non-finite `ε`.
+
+### Performance
+
+- Weight construction reuses its solver workspaces, and neighbor search is multithreaded.
+
 ### Added
 
 - `StencilWeights` ELL weight storage with a row-parallel apply kernel — `Threads.@threads` + SIMD on CPU (with a serial fast path below ~4k rows), a KernelAbstractions kernel on GPU backends — plus a deterministic transpose-map adjoint apply (`W' * x` gathers through a precomputed `EllTransposeMap`; no atomics, GPU-capable, also the AD pullback path), `Matrix`/`sparse` conversions, stencil-preserving algebra (`+`, `-`, scalar scaling, `Diagonal *`; mixing with sparse matrices stays sparse), and `Adapt` support that moves the value, index, and transpose-map arrays to the device — shared once across gradient-family components — so `cu(op)` evaluation now genuinely runs on the GPU (weight *building* remains CPU-only, [#88]).

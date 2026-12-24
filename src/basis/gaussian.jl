@@ -13,10 +13,11 @@ struct Gaussian{T, D <: Int} <: AbstractRadialBasis
     ε::T
     poly_deg::D
     function Gaussian(ε::T = 1; poly_deg::D = 2) where {T, D <: Int}
-        if ε <= 0
+        check_poly_deg(poly_deg)
+        if !(isfinite(ε) && ε > 0)
             throw(
                 ArgumentError(
-                    "Shape parameter ε must be > 0 (got ε=$ε). Typical values range from 0.1 to 10.0.",
+                    "Shape parameter ε must be finite and > 0 (got ε=$ε). Typical values range from 0.1 to 10.0.",
                 ),
             )
         end

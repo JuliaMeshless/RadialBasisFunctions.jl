@@ -1,6 +1,6 @@
 using KernelAbstractions
-using KernelAbstractions: @kernel, @index, CPU
-using LinearAlgebra: Symmetric
+using KernelAbstractions: CPU
+using LinearAlgebra: Symmetric, SingularException
 
 # ============================================================================
 # Memory Allocation
@@ -65,17 +65,22 @@ function _assemble_weights(vals_list, idx, N_data, num_ops)
 end
 
 # ============================================================================
-# Kernel Orchestration
+# Build Orchestration
 # ============================================================================
 
 """
-    build_weights_kernel(data, eval_points, adjl, basis, ℒrbf, ℒmon, mon,
-                        boundary_data; batch_size, device)
+    build_stencil_weights(data, eval_points, adjl, basis, ℒrbf, ℒmon, mon,
+                          boundary_data; centered=false, device=CPU())
 
-Main orchestrator for weight computation. Currently CPU-only.
-GPU stencil solve is not yet supported — see GitHub issue #88.
+Solve one local collocation system per evaluation point and collect the weights.
+CPU-only — GPU stencil solves are tracked in GitHub issue #88.
+
+`centered = true` solves each stencil in coordinates relative to its evaluation point.
+The weights are mathematically unchanged, but monomials of raw coordinates lose digits as
+the domain moves away from the origin. Only valid for translation-invariant operators
+(see [`_translation_invariant`](@ref)).
 """
-function build_weights_kernel(
+function build_stencil_weights(
         data,
         eval_points,
         adjl,
@@ -84,7 +89,7 @@ function build_weights_kernel(
         ℒmon,
         mon,
         boundary_data::BoundaryData;
-        batch_size::Int = 10,
+        centered::Bool = false,
         device = CPU(),
     )
     if !(device isa CPU)
@@ -98,6 +103,107 @@ function build_weights_kernel(
     end
 
     TD = eltype(first(data))
+    dim = length(first(data))
+    k = _uniform_stencil_size(adjl)
+    _check_stencil_size(k, dim, basis.poly_deg)
+    nmon = binomial(dim + basis.poly_deg, dim)
+    num_ops = _num_ops(ℒrbf)
+    N_eval = length(eval_points)
+
+    global_to_boundary = construct_global_to_boundary(boundary_data.is_boundary)
+    vals_list, idx = allocate_ell(device, TD, k, N_eval, num_ops)
+
+    # One task per chunk, each owning its scratch. Several chunks per thread keep the load
+    # balanced when boundary stencils cluster.
+    chunk_size = cld(N_eval, min(N_eval, 4 * Threads.nthreads()))
+    chunks = collect(Iterators.partition(1:N_eval, chunk_size))
+    failures = Vector{Union{Nothing, StencilError}}(nothing, length(chunks))
+    Threads.@threads for c in eachindex(chunks)
+        failures[c] = _build_chunk!(
+            vals_list, idx, chunks[c], data, eval_points, adjl, basis, ℒrbf, ℒmon, mon,
+            boundary_data, global_to_boundary, centered, k, nmon, num_ops,
+        )
+    end
+    # Thrown outside the threaded region so callers catch the same type at any thread count
+    failed = findfirst(!isnothing, failures)
+    isnothing(failed) || throw(failures[failed])
+
+    return _assemble_weights(vals_list, idx, length(data), num_ops)
+end
+
+# Returns the first StencilError hit in the chunk, or `nothing`.
+function _build_chunk!(
+        vals_list, idx, eval_range, data, eval_points, adjl, basis, ℒrbf, ℒmon, mon,
+        boundary_data, global_to_boundary, centered, k, nmon, num_ops,
+    )
+    TD = eltype(first(data))
+    n = k + nmon
+    A_full = zeros(TD, n, n)
+    A = Symmetric(A_full, :U)
+    b = _prepare_buffer(ℒrbf, TD, n)
+    λ = _prepare_buffer(ℒrbf, TD, n)
+    check = ReproductionCheck{TD}(nmon, num_ops)
+    workspace = _solve_workspace(TD, n)
+    local_data = Vector{eltype(data)}(undef, k)
+    has_boundary = any(boundary_data.is_boundary)
+    hermite_data = HermiteStencilData{TD}(has_boundary ? k : 0, length(first(data)), nmon)
+
+    for eval_idx in eval_range
+        neighbors = adjl[eval_idx]
+        stype = has_boundary ?
+            classify_stencil(boundary_data, eval_idx, neighbors, global_to_boundary) :
+            InteriorStencil()
+
+        if stype isa DirichletStencil
+            # Identity row: weight 1 at slot 1, zero pads sharing the same index
+            fill_dirichlet_column!(vals_list, idx, eval_idx, k, num_ops)
+            continue
+        end
+
+        fill!(A_full, zero(TD))
+        fill!(b, zero(TD))
+        origin = _stencil_origin(eval_points[eval_idx], centered)
+        eval_point = eval_points[eval_idx] - origin
+        _gather_stencil!(local_data, data, neighbors, origin)
+
+        ok = if stype isa InteriorStencil
+            _try_stencil!(λ, A, b, ℒrbf, ℒmon, local_data, eval_point, basis, mon, k, check, workspace)
+        else
+            update_hermite_stencil_data!(
+                hermite_data, data, neighbors, boundary_data.is_boundary,
+                boundary_data.boundary_conditions, boundary_data.normals,
+                global_to_boundary, eval_points[eval_idx],
+            )
+            foreach(x -> x .-= origin, hermite_data.data)
+            _try_stencil!(λ, A, b, ℒrbf, ℒmon, hermite_data, eval_point, basis, mon, k, check, workspace)
+        end
+        ok || return StencilError(eval_idx, collect(Int, neighbors), nmon)
+
+        fill_entries!(vals_list, idx, _weight_view(λ, k), eval_idx, neighbors, k, num_ops)
+    end
+    return nothing
+end
+
+function _try_stencil!(λ, A, b, ℒrbf, ℒmon, data, eval_point, basis, mon, k, check, workspace)
+    try
+        _build_stencil!(λ, A, b, ℒrbf, ℒmon, data, eval_point, basis, mon, k, workspace)
+    catch err
+        err isa SingularException || rethrow()
+        return false
+    end
+    return _reproduces_polynomials!(check, λ, b, data, mon, k)
+end
+
+_stencil_origin(eval_point, centered::Bool) = centered ? eval_point : zero(eval_point)
+
+function _gather_stencil!(local_data, data, neighbors, origin)
+    @inbounds for l in eachindex(local_data)
+        local_data[l] = data[neighbors[l]] - origin
+    end
+    return local_data
+end
+
+function _uniform_stencil_size(adjl)
     k = length(first(adjl))
     if any(neighbors -> length(neighbors) != k, adjl)
         throw(
@@ -107,128 +213,12 @@ function build_weights_kernel(
             )
         )
     end
-    nmon = binomial(length(first(data)) + basis.poly_deg, basis.poly_deg)
-    num_ops = _num_ops(ℒrbf)
-    N_eval = length(eval_points)
-
-    global_to_boundary = construct_global_to_boundary(boundary_data.is_boundary)
-
-    # Allocate ELL weight storage
-    vals_list, idx = allocate_ell(device, TD, k, N_eval, num_ops)
-
-    # Calculate batches
-    n_batches = ceil(Int, N_eval / batch_size)
-
-    # Launch kernel
-    launch_kernel!(
-        vals_list, idx, data, eval_points, adjl, basis, ℒrbf, ℒmon, mon,
-        boundary_data, global_to_boundary, batch_size, N_eval, n_batches,
-        k, nmon, num_ops, device,
-    )
-
-    return _assemble_weights(vals_list, idx, length(data), num_ops)
-end
-
-# ============================================================================
-# CPU Kernel
-# ============================================================================
-
-"""
-    launch_kernel!(...)
-
-Launch parallel CPU kernel for weight computation.
-Handles Dirichlet/Interior/Hermite stencil classification via dispatch.
-"""
-function launch_kernel!(
-        vals_list, idx, data, eval_points, adjl, basis, ℒrbf, ℒmon, mon,
-        boundary_data::BoundaryData, global_to_boundary,
-        batch_size, N_eval, n_batches, k, nmon, num_ops, device,
-    )
-    TD = eltype(first(data))
-    dim = length(first(data))
-
-    # Pre-allocate Hermite workspace for each batch (includes polynomial workspace)
-    batch_hermite_datas = [HermiteStencilData{TD}(k, dim, nmon) for _ in 1:n_batches]
-
-    @kernel function weight_kernel(
-            vals_list, idx, data, eval_points, adjl, basis, ℒrbf, ℒmon, mon,
-            is_boundary, boundary_conditions, normals,
-            batch_hermite_datas, global_to_boundary,
-            batch_size, N_eval, nmon, k, num_ops, TD,
-        )
-        batch_idx = @index(Global)
-        hermite_data = batch_hermite_datas[batch_idx]
-        start_idx, end_idx = calculate_batch_range(batch_idx, batch_size, N_eval)
-
-        # Pre-allocate work arrays for this thread
-        n = k + nmon
-        A_full = zeros(TD, n, n)
-        A = Symmetric(A_full, :U)
-        b = _prepare_buffer(ℒrbf, TD, n)
-        λ = _prepare_buffer(ℒrbf, TD, n)
-
-        for eval_idx in start_idx:end_idx
-            neighbors = adjl[eval_idx]
-            eval_point = eval_points[eval_idx]
-
-            # Classify stencil type
-            stype = classify_stencil(
-                is_boundary, boundary_conditions, eval_idx, neighbors, global_to_boundary
-            )
-
-            if stype isa DirichletStencil
-                # Identity row: weight 1 at slot 1, zero pads sharing the same index
-                fill_dirichlet_column!(vals_list, idx, eval_idx, k, num_ops)
-                continue
-            end
-
-            # Reset workspace for reuse
-            fill!(A_full, zero(TD))
-            fill!(b, zero(TD))
-
-            if stype isa InteriorStencil
-                # Standard interior stencil (no boundary points)
-                local_data = view(data, neighbors)
-                weights = _build_stencil!(
-                    λ, A, b, ℒrbf, ℒmon, local_data, eval_point, basis, mon, k
-                )
-            else  # HermiteStencil
-                # Mixed interior/boundary stencil
-                update_hermite_stencil_data!(
-                    hermite_data, data, neighbors, is_boundary,
-                    boundary_conditions, normals, global_to_boundary, eval_point,
-                )
-                weights = _build_stencil!(
-                    λ, A, b, ℒrbf, ℒmon, hermite_data, eval_point, basis, mon, k
-                )
-            end
-
-            # Store weights in the ELL columns
-            fill_entries!(vals_list, idx, weights, eval_idx, neighbors, k, num_ops)
-        end
-    end
-
-    kernel! = weight_kernel(device)
-    kernel!(
-        vals_list, idx, data, eval_points, adjl, basis, ℒrbf, ℒmon, mon,
-        boundary_data.is_boundary, boundary_data.boundary_conditions,
-        boundary_data.normals, batch_hermite_datas, global_to_boundary,
-        batch_size, N_eval, nmon, k, num_ops, TD;
-        ndrange = n_batches, workgroupsize = 1,
-    )
-    return KernelAbstractions.synchronize(device)
+    return k
 end
 
 # ============================================================================
 # Helper Utilities
 # ============================================================================
-
-"""Calculate batch index range for kernel execution"""
-@inline function calculate_batch_range(batch_idx::Int, batch_size::Int, N_eval::Int)
-    start_idx = (batch_idx - 1) * batch_size + 1
-    end_idx = min(batch_idx * batch_size, N_eval)
-    return start_idx, end_idx
-end
 
 """Write one stencil's weights into its ELL column"""
 @inline function fill_entries!(
