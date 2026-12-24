@@ -3,12 +3,18 @@
 
 Abstract supertype for differential operators.
 
-The parameter `N` is the tensor rank added to the output:
-- `N=0`: rank-preserving (e.g., [`Partial`](@ref), [`Laplacian`](@ref RadialBasisFunctions.Laplacian), [`Directional`](@ref))
-- `N=1`: adds one trailing dimension (e.g., [`Jacobian`](@ref))
-- `N=2`: adds two trailing dimensions (e.g., [`Hessian`](@ref))
+The parameter `N` says how evaluation turns weights into output:
+- `N=0`: one weight matrix applied to each column of the field (e.g., [`Partial`](@ref),
+  [`Laplacian`](@ref RadialBasisFunctions.Laplacian), [`Directional`](@ref)), or a contraction the
+  operator defines itself ([`Divergence`](@ref), [`Curl`](@ref), [`StrainRate`](@ref),
+  [`RotationRate`](@ref))
+- `N=1`: one weight matrix per dimension, adding a trailing dimension (e.g., [`Jacobian`](@ref))
+- `N=2`: one per symmetric pair, adding two trailing dimensions (e.g., [`Hessian`](@ref))
 
-Subtypes must implement `(op::MyOp)(basis::AbstractBasis)` to return a callable applied to the basis.
+Subtypes must implement `(op::MyOp)(basis::AbstractBasis)`, returning the action on `basis`.
+The `::AbstractBasis` annotation is required: without it the method is ambiguous with the
+call on data points below. Optional methods are `print_op(op)`, the name shown when a built
+operator is displayed, and [`derivative_order`](@ref).
 
 All `AbstractOperator` subtypes are callable with data points to construct a [`RadialBasisOperator`](@ref):
 
@@ -18,6 +24,8 @@ op = (@operator ∇² + k² * f)(points; basis=PHS(5; poly_deg=3))
 ```
 """
 abstract type AbstractOperator{N} end
+
+print_op(op::AbstractOperator) = string(nameof(typeof(op)))
 
 (op::AbstractOperator)(data::AbstractVector; kw...) = RadialBasisOperator(op, data; kw...)
 
@@ -134,45 +142,45 @@ function RadialBasisOperator(
         data::AbstractVector;
         eval_points::AbstractVector = data,
         basis::AbstractRadialBasis = PHS(3; poly_deg = 2),
-        k::Int = autoselect_k(data, basis),
-        adjl = find_neighbors(data, eval_points, k),
+        k::Union{Nothing, Integer} = nothing,
+        adjl::Union{Nothing, AbstractVector} = nothing,
         hermite::Union{Nothing, NamedTuple} = nothing,
         device = get_backend(data),
     )
+    _check_operator_dim(ℒ, _get_vector_dim(data))
+    if isnothing(adjl)
+        adjl = find_neighbors(data, eval_points, something(k, autoselect_k(data, basis)))
+    elseif !isnothing(k) && k != length(first(adjl))
+        throw(
+            ArgumentError(
+                "k = $k disagrees with adjl, whose stencils have $(length(first(adjl))) points; " *
+                    "pass one or the other"
+            )
+        )
+    end
     weights = if isnothing(hermite)
         _build_weights(ℒ, data, eval_points, adjl, basis; device = device)
     else
-        _build_weights(
-            ℒ,
-            data,
-            eval_points,
-            adjl,
-            basis,
-            hermite.is_boundary,
-            hermite.bc,
-            hermite.normals;
-            device = device,
-        )
+        hermite = _hermite_fields(hermite)
+        _build_weights(ℒ, data, eval_points, adjl, basis, hermite...; device = device)
     end
     return RadialBasisOperator(
         ℒ, weights, data, eval_points, adjl, basis, true; device = device, hermite = hermite
     )
 end
 
-# ============================================================================
-# Backward compatible positional constructors (delegate to unified constructor)
-# ============================================================================
-
-# Data + basis (positional)
 function RadialBasisOperator(
-        ℒ::AbstractOperator,
-        data::AbstractVector,
-        basis::AbstractRadialBasis;
-        k::Int = autoselect_k(data, basis),
-        adjl = find_neighbors(data, k),
-        device = get_backend(data),
+        ℒ::AbstractOperator, data::AbstractVector, basis::AbstractRadialBasis; kw...
     )
-    return RadialBasisOperator(ℒ, data; basis = basis, k = k, adjl = adjl, device = device)
+    return RadialBasisOperator(ℒ, data; basis = basis, kw...)
+end
+
+function _hermite_fields(hermite::NamedTuple)
+    fields = (:is_boundary, :bc, :normals)
+    issubset(fields, keys(hermite)) || throw(
+        ArgumentError("`hermite` needs the fields $fields; got $(keys(hermite))")
+    )
+    return NamedTuple{fields}(hermite)
 end
 
 dim(op::RadialBasisOperator) = length(first(op.data))
@@ -230,23 +238,8 @@ end
 # Evaluation dispatches
 # ============================================================================
 
-# dispatches for evaluation
-_eval_op(op::RadialBasisOperator, x) = op.weights * x
-_eval_op(op::RadialBasisOperator, y, x) = mul!(y, op.weights, x)
-
-# Allocating wrapper for rank-0 gradient-family operators (Divergence, Curl,
-# StrainRate, RotationRate): allocate via per-operator _alloc_output, then
-# delegate to the in-place method
-function _eval_op(
-        op::RadialBasisOperator{<:AbstractJacobianOperator{<:Any, 0}}, x::AbstractMatrix
-    )
-    T = promote_type(eltype(x), eltype(first(op.weights)))
-    return _eval_op(op, _alloc_output(op.ℒ, x, T, length(op.eval_points)), x)
-end
-
-# Generic error for operators that require vector field (matrix) input
-function _eval_op(op::RadialBasisOperator, x::AbstractVector)
-    if requires_vector_input(op.ℒ)
+function _eval_op(op::RadialBasisOperator, x)
+    if x isa AbstractVector && requires_vector_input(op.ℒ)
         throw(
             ArgumentError(
                 "$(print_op(op.ℒ)) requires a vector field (Matrix input, N×D), got a Vector. " *
@@ -256,174 +249,72 @@ function _eval_op(op::RadialBasisOperator, x::AbstractVector)
     end
     return op.weights * x
 end
+_eval_op(op::RadialBasisOperator, y, x) = mul!(y, op.weights, x)
 
-# Rank-1 operator weights: Scalar field input → Matrix output (N×D)
+# Rank-0 gradient-family operators (Divergence, Curl, StrainRate, RotationRate) allocate
+# through per-operator _alloc_output and define the contraction in their in-place method
 function _eval_op(
-        op::RadialBasisOperator{<:AbstractOperator{1}}, x::AbstractVector
+        op::RadialBasisOperator{<:AbstractJacobianOperator{<:Any, 0}}, x::AbstractMatrix
     )
-    D = length(op.weights)
-    N_eval = length(op.eval_points)
-    T = promote_type(eltype(x), eltype(first(op.weights)))
-    out = similar(x, T, N_eval, D)
-    for d in 1:D
-        mul!(view(out, :, d), op.weights[d], x)
-    end
-    return out
+    T = promote_type(eltype(x), eltype(op))
+    return _eval_op(op, _alloc_output(op.ℒ, x, T, length(op.eval_points)), x)
 end
 
-# Rank-1 operator weights: Vector field input (N×D_in) → 3-tensor output (N×D_in×D)
-function _eval_op(
-        op::RadialBasisOperator{<:AbstractOperator{1}}, x::AbstractMatrix
-    )
+function _check_vector_field(op::RadialBasisOperator, x::AbstractMatrix)
     D = length(op.weights)
-    N_eval = length(op.eval_points)
-    D_in = size(x, 2)
-    T = promote_type(eltype(x), eltype(first(op.weights)))
-    out = similar(x, T, N_eval, D_in, D)
-    for d_out in 1:D, d_in in 1:D_in
-        mul!(view(out, :, d_in, d_out), op.weights[d_out], view(x, :, d_in))
-    end
-    return out
+    size(x, 2) == D || throw(
+        DimensionMismatch(
+            "$(print_op(op.ℒ)) on $(D)D points needs a field with $D columns, one per " *
+                "component; got $(size(x, 2))"
+        )
+    )
+    return nothing
 end
 
-# Rank-1 operator weights: General tensor input → tensor output with extra dimension
-function _eval_op(
-        op::RadialBasisOperator{<:AbstractOperator{1}}, x::AbstractArray
+function _check_output_size(op::RadialBasisOperator, y, expected::Dims)
+    size(y) == expected || throw(
+        DimensionMismatch("$(print_op(op.ℒ)) writes an output of size $expected; got $(size(y))")
     )
-    D = length(op.weights)
-    N_eval = length(op.eval_points)
-    trailing_dims = size(x)[2:end]
-    T = promote_type(eltype(x), eltype(first(op.weights)))
-    out = similar(x, T, N_eval, trailing_dims..., D)
-    for idx in CartesianIndices(trailing_dims), d in 1:D
-        mul!(view(out, :, idx, d), op.weights[d], view(x, :, idx))
-    end
-    return out
+    return nothing
 end
 
-# In-place: Scalar field → Matrix
+# Rank-1 operators: input (N, dims...) → output (N_eval, dims..., D)
+_output_size(op::RadialBasisOperator{<:AbstractOperator{1}}, x) =
+    (length(op.eval_points), Base.tail(size(x))..., length(op.weights))
+
+# Rank-2 operators: input (N, dims...) → output (N_eval, dims..., D, D). Only the upper
+# triangle has weights; the symmetric entries are copied, which is O(N) instead of O(Nk).
+function _output_size(op::RadialBasisOperator{<:AbstractOperator{2}}, x)
+    D = _dim_from_sym(length(op.weights))
+    return (length(op.eval_points), Base.tail(size(x))..., D, D)
+end
+
+const TensorRankOperator = Union{AbstractOperator{1}, AbstractOperator{2}}
+
+function _eval_op(op::RadialBasisOperator{<:TensorRankOperator}, x::AbstractArray)
+    T = promote_type(eltype(x), eltype(op))
+    return _eval_op(op, similar(x, T, _output_size(op, x)), x)
+end
+
 function _eval_op(
-        op::RadialBasisOperator{<:AbstractOperator{1}}, y::AbstractMatrix, x::AbstractVector
+        op::RadialBasisOperator{<:AbstractOperator{1}}, y::AbstractArray, x::AbstractArray
     )
-    D = length(op.weights)
-    for d in 1:D
-        mul!(view(y, :, d), op.weights[d], x)
+    _check_output_size(op, y, _output_size(op, x))
+    for idx in CartesianIndices(Base.tail(size(x))), d in eachindex(op.weights)
+        mul!(view(y, :, idx, d), op.weights[d], view(x, :, idx))
     end
     return y
 end
 
-# In-place: Vector field → 3-tensor
 function _eval_op(
-        op::RadialBasisOperator{<:AbstractOperator{1}},
-        y::AbstractArray{<:Any, 3},
-        x::AbstractMatrix,
+        op::RadialBasisOperator{<:AbstractOperator{2}}, y::AbstractArray, x::AbstractArray
     )
-    D = length(op.weights)
-    D_in = size(x, 2)
-    for d_out in 1:D, d_in in 1:D_in
-        mul!(view(y, :, d_in, d_out), op.weights[d_out], view(x, :, d_in))
-    end
-    return y
-end
-
-# ============================================================================
-# Rank-2 operator evaluation (e.g., Hessian)
-# Weights: NTuple{D*(D+1)/2, StencilWeights} — upper-triangular entries only
-# Symmetric (j,i) entries filled via copyto! (O(N) vs O(nnz) for duplicate mul!)
-# ============================================================================
-
-# Rank-2 operator: Scalar field input → 3-tensor output (N_eval × D × D)
-function _eval_op(
-        op::RadialBasisOperator{<:AbstractOperator{2}}, x::AbstractVector
-    )
-    n_unique = length(op.weights)
-    D = _dim_from_sym(n_unique)
-    N_eval = length(op.eval_points)
-    T = promote_type(eltype(x), eltype(first(op.weights)))
-    out = similar(x, T, N_eval, D, D)
-    for k in 1:n_unique
+    _check_output_size(op, y, _output_size(op, x))
+    D = size(y, ndims(y))
+    for idx in CartesianIndices(Base.tail(size(x))), k in eachindex(op.weights)
         i, j = _kth_sym_pair(k, D)
-        mul!(view(out, :, i, j), op.weights[k], x)
-        if i != j
-            copyto!(view(out, :, j, i), view(out, :, i, j))
-        end
-    end
-    return out
-end
-
-# Rank-2 operator: Vector field input (N × D_in) → 4-tensor output (N_eval × D_in × D × D)
-function _eval_op(
-        op::RadialBasisOperator{<:AbstractOperator{2}}, x::AbstractMatrix
-    )
-    n_unique = length(op.weights)
-    D = _dim_from_sym(n_unique)
-    N_eval = length(op.eval_points)
-    D_in = size(x, 2)
-    T = promote_type(eltype(x), eltype(first(op.weights)))
-    out = similar(x, T, N_eval, D_in, D, D)
-    for k in 1:n_unique, d_in in 1:D_in
-        i, j = _kth_sym_pair(k, D)
-        mul!(view(out, :, d_in, i, j), op.weights[k], view(x, :, d_in))
-        if i != j
-            copyto!(view(out, :, d_in, j, i), view(out, :, d_in, i, j))
-        end
-    end
-    return out
-end
-
-# Rank-2 operator: General tensor input → tensor output with 2 extra dimensions
-function _eval_op(
-        op::RadialBasisOperator{<:AbstractOperator{2}}, x::AbstractArray
-    )
-    n_unique = length(op.weights)
-    D = _dim_from_sym(n_unique)
-    N_eval = length(op.eval_points)
-    trailing_dims = size(x)[2:end]
-    T = promote_type(eltype(x), eltype(first(op.weights)))
-    out = similar(x, T, N_eval, trailing_dims..., D, D)
-    for idx in CartesianIndices(trailing_dims), k in 1:n_unique
-        i, j = _kth_sym_pair(k, D)
-        mul!(view(out, :, idx, i, j), op.weights[k], view(x, :, idx))
-        if i != j
-            copyto!(view(out, :, idx, j, i), view(out, :, idx, i, j))
-        end
-    end
-    return out
-end
-
-# In-place: Scalar field → 3-tensor
-function _eval_op(
-        op::RadialBasisOperator{<:AbstractOperator{2}},
-        y::AbstractArray{<:Any, 3},
-        x::AbstractVector,
-    )
-    n_unique = length(op.weights)
-    D = _dim_from_sym(n_unique)
-    for k in 1:n_unique
-        i, j = _kth_sym_pair(k, D)
-        mul!(view(y, :, i, j), op.weights[k], x)
-        if i != j
-            copyto!(view(y, :, j, i), view(y, :, i, j))
-        end
-    end
-    return y
-end
-
-# In-place: Vector field → 4-tensor
-function _eval_op(
-        op::RadialBasisOperator{<:AbstractOperator{2}},
-        y::AbstractArray{<:Any, 4},
-        x::AbstractMatrix,
-    )
-    n_unique = length(op.weights)
-    D = _dim_from_sym(n_unique)
-    D_in = size(x, 2)
-    for k in 1:n_unique, d_in in 1:D_in
-        i, j = _kth_sym_pair(k, D)
-        mul!(view(y, :, d_in, i, j), op.weights[k], view(x, :, d_in))
-        if i != j
-            copyto!(view(y, :, d_in, j, i), view(y, :, d_in, i, j))
-        end
+        mul!(view(y, :, idx, i, j), op.weights[k], view(x, :, idx))
+        i == j || copyto!(view(y, :, idx, j, i), view(y, :, idx, i, j))
     end
     return y
 end
@@ -432,47 +323,40 @@ end
 # LinearAlgebra.mul! interface
 # ============================================================================
 
+# Operators backed by one matrix, i.e. those that are a linear map from data values to
+# evaluation-point values
+const MatrixOperator = RadialBasisOperator{<:AbstractOperator, <:AbstractMatrix}
+
 """
+    op * x
     LinearAlgebra.mul!(y, op::RadialBasisOperator, x)
     LinearAlgebra.mul!(y, op::RadialBasisOperator, x, α, β)
 
-Standard linear algebra interface for operator application: `y = op * x` or `y = α * op * x + β * y`.
+Apply the operator, the same as `op(x)` and `op(y, x)`. The five-argument form computes
+`y = α * op * x + β * y`.
 
-This makes `RadialBasisOperator` composable with iterative solvers (Krylov.jl),
-LinearMaps.jl, and any generic Julia code expecting a `mul!`-compatible linear map.
-
-Only defined for rank-0 operators with scalar (non-tuple) weights, since `mul!` expects
-a single linear map `y = A * x`.
+Operators backed by a single weight matrix also have `size`, `adjoint` and `transpose`, the
+interface iterative solvers and LinearMaps.jl expect. Operators with one matrix per
+component, such as [`gradient`](@ref) and [`divergence`](@ref), are not a single matrix and
+support only the first two forms.
 """
-function LinearAlgebra.mul!(
-        y, op::RadialBasisOperator{<:AbstractOperator{0}}, x
-    )
-    !is_cache_valid(op) && update_weights!(op)
-    return _eval_op(op, y, x)
-end
+LinearAlgebra.mul!(y, op::RadialBasisOperator, x) = op(y, x)
+LinearAlgebra.mul!(y, op::MatrixOperator, x, α::Number, β::Number) =
+    mul!(y, weights(op), x, α, β)
+Base.:*(op::RadialBasisOperator, x::AbstractArray) = op(x)
 
-function LinearAlgebra.mul!(
-        y, op::RadialBasisOperator{<:AbstractOperator{0}}, x,
-        α::Number, β::Number,
-    )
-    !is_cache_valid(op) && update_weights!(op)
-    return mul!(y, op.weights, x, α, β)
-end
-
-"""
-    Base.size(op::RadialBasisOperator{<:AbstractOperator{0}})
-
-Return the dimensions `(m, n)` of the operator's weight matrix.
-Only defined for rank-0 operators with scalar weights.
-"""
-Base.size(op::RadialBasisOperator{<:AbstractOperator{0}}) = size(op.weights)
+Base.size(op::MatrixOperator) = size(op.weights)
+Base.size(op::MatrixOperator, d::Integer) = size(op.weights, d)
+Base.adjoint(op::MatrixOperator) = adjoint(weights(op))
+Base.transpose(op::MatrixOperator) = transpose(weights(op))
 
 """
     Base.eltype(op::RadialBasisOperator)
 
-Return the element type of the operator's weight matrix.
+Element type of the operator's weights.
 """
 Base.eltype(op::RadialBasisOperator) = eltype(op.weights)
+Base.eltype(op::RadialBasisOperator{<:AbstractOperator, <:Tuple}) = eltype(first(op.weights))
 
 """
     weights(op::RadialBasisOperator)
@@ -520,13 +404,15 @@ end
 _to_sparse(w::AbstractMatrix) = sparse(w)
 _to_sparse(w::Tuple) = map(_to_sparse, w)
 
-# LinearAlgebra methods - divergence (dot with gradient operator)
-function LinearAlgebra.:⋅(
-        op::RadialBasisOperator{<:AbstractOperator{1}}, x::AbstractVector
-    )
-    !is_cache_valid(op) && update_weights!(op)
-    result = op(x)  # Now Matrix (N×D)
-    return vec(sum(result; dims = 2))  # Sum across derivative dimension → Vector (N,)
+"""
+    gradient(points) ⋅ u
+
+Divergence ∑ᵢ ∂uᵢ/∂xᵢ of a vector field `u` (N×D) from an already built gradient operator.
+See [`divergence`](@ref) for a dedicated operator.
+"""
+function LinearAlgebra.dot(op::RadialBasisOperator{<:AbstractOperator{1}}, u::AbstractMatrix)
+    _check_vector_field(op, u)
+    return mapreduce((W, uᵢ) -> W * uᵢ, +, weights(op), eachcol(u))
 end
 
 """
@@ -610,7 +496,6 @@ end
 function _format_traits(ℒ::AbstractOperator)
     traits = String[]
     requires_vector_input(ℒ) && push!(traits, "vector-field input")
-    is_self_adjoint(ℒ) && push!(traits, "self-adjoint")
     is_symmetric(ℒ) && push!(traits, "symmetric")
     is_antisymmetric(ℒ) && push!(traits, "antisymmetric")
     return join(traits, ", ")

@@ -38,7 +38,7 @@ end
 end
 
 @testset "Different Evaluation Points" begin
-    x2 = SVector{2}.(HaltonPoint(2)[1:N])
+    x2 = map(p -> 0.1 .+ 0.8 .* p, x[1:500])
     v = map(1:length(x2)) do i
         v = SVector{2}(rand(rng, 2))
         return v /= norm(v)

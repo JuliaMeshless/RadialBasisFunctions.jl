@@ -19,6 +19,7 @@ _alloc_output(::StrainRate{Dim}, x, ::Type{T}, n) where {Dim, T} = similar(x, T,
 function _eval_op(
         op::RadialBasisOperator{<:StrainRate}, y::AbstractArray{<:Any, 3}, x::AbstractMatrix
     )
+    _check_vector_field(op, x)
     D = length(op.weights)
     T = eltype(y)
     half = T(0.5)

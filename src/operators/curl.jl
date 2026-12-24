@@ -27,6 +27,7 @@ _alloc_output(::Curl{3}, x, ::Type{T}, n) where {T} = similar(x, T, n, 3)
 
 # In-place 2D
 function _eval_op(op::RadialBasisOperator{<:Curl{2}}, y::AbstractVector, x::AbstractMatrix)
+    _check_vector_field(op, x)
     T = eltype(y)
     mul!(y, op.weights[1], view(x, :, 2))
     mul!(y, op.weights[2], view(x, :, 1), -one(T), one(T))
@@ -35,6 +36,7 @@ end
 
 # In-place 3D
 function _eval_op(op::RadialBasisOperator{<:Curl{3}}, y::AbstractMatrix, x::AbstractMatrix)
+    _check_vector_field(op, x)
     T = eltype(y)
     mul!(view(y, :, 1), op.weights[2], view(x, :, 3))
     mul!(view(y, :, 1), op.weights[3], view(x, :, 2), -one(T), one(T))

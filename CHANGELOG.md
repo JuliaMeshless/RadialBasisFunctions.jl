@@ -23,8 +23,16 @@ Breaking release: operator weights moved from `SparseMatrixCSC` to stencil-wise 
 
 - **Neumann and Robin rows of a Hermite operator return the boundary data**, as Dirichlet rows already did. They previously mixed the operator with the boundary condition and approximated neither, which spoiled assembled solves.
 
+- **`gradient(x) ⋅ u` is the divergence of a vector field `u` (N×D).** It used to accept a scalar field and return ∑ᵢ ∂u/∂xᵢ.
+- **Mismatched operands and arguments throw.** Built operators with different evaluation points or bases no longer combine silently; vector-field operators reject a field with the wrong number of components; `k` and `adjl` may not disagree.
+- `eltype` of a multi-component operator is its number type, and `size` is defined only for operators backed by one matrix.
+
 ### Fixed
 
+- `Directional` and `VirtualPartial` compose with other operators, symbolically and when built, and survive `update_weights!`.
+- Per-point directions work with `eval_points`: one direction per evaluation point.
+- User-defined operators no longer need undocumented methods to be displayed.
+- `is_self_adjoint` no longer claims that weight matrices are symmetric.
 - `update_weights!` on a Hermite operator keeps its boundary conditions ([#149]).
 - Scaling, adding or taking `directional` of Hermite operators no longer alters the boundary rows; `L - P` used to zero them.
 - Neumann and Robin conditions work with `IMQ` and `Gaussian` ([#136]), and with every built-in operator, including `Identity` (Helmholtz), `mixed_partial` and `hessian`.
@@ -41,6 +49,7 @@ Breaking release: operator weights moved from `SparseMatrixCSC` to stencil-wise 
 
 ### Added
 
+- `op * x`, `size(op, d)`, `op'` and `transpose(op)`.
 - `StencilWeights` ELL weight storage with a row-parallel apply kernel — `Threads.@threads` + SIMD on CPU (with a serial fast path below ~4k rows), a KernelAbstractions kernel on GPU backends — plus a deterministic transpose-map adjoint apply (`W' * x` gathers through a precomputed `EllTransposeMap`; no atomics, GPU-capable, also the AD pullback path), `Matrix`/`sparse` conversions, stencil-preserving algebra (`+`, `-`, scalar scaling, `Diagonal *`; mixing with sparse matrices stays sparse), and `Adapt` support that moves the value, index, and transpose-map arrays to the device — shared once across gradient-family components — so `cu(op)` evaluation now genuinely runs on the GPU (weight *building* remains CPU-only, [#88]).
 - `sparse(op)` / `SparseMatrixCSC(op)` interop conversions. Dirichlet identity rows convert back to single-entry rows exactly as the old storage stored them.
 - Benchmarks: a `Laplacian` group comparing the ELL apply kernel against the former CSC matvec.

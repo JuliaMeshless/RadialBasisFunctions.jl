@@ -5,8 +5,15 @@ abstract type AbstractBasis end
 
 """
     abstract type AbstractRadialBasis <: AbstractBasis end
+
+Supertype of radial bases `φ(x, xᵢ)`. A subtype needs a field `poly_deg::Int` (the degree of
+polynomial augmentation, -1 for none), a method `(basis)(x, xᵢ)`, and methods of the functors
+`∂`, `∇`, `∂²`, `∇²` and `H` for whichever derivatives are used with it. `print_basis(basis)`
+sets the name shown for it. See the custom operators guide for a worked example.
 """
 abstract type AbstractRadialBasis <: AbstractBasis end
+
+print_basis(basis::AbstractRadialBasis) = string(nameof(typeof(basis)))
 
 # Operator functor types - callable structs for RBF differential operators
 # These replace closures with proper multiple dispatch

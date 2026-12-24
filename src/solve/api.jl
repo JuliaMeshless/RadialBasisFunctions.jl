@@ -29,6 +29,9 @@ end
 Apply operator to basis functions and route to weight computation.
 """
 function _build_weights(ℒ, data, eval_points, adjl, basis; device = CPU())
+    if !_has_basis_action(ℒ)
+        return _build_termwise(ℒ, data, eval_points, adjl, basis; device = device)
+    end
     dim = length(first(data))
 
     # Build monomial basis and apply operator
@@ -210,6 +213,12 @@ function _build_weights(
         normals::AbstractVector{<:AbstractVector};
         device = CPU(),
     )
+    if !_has_basis_action(ℒ)
+        return _build_termwise(
+            ℒ, data, eval_points, adjl, basis, is_boundary, boundary_conditions, normals;
+            device = device,
+        )
+    end
     dim = length(first(data))
     mon = MonomialBasis(dim, basis.poly_deg)
     ℒmon = ℒ(mon)

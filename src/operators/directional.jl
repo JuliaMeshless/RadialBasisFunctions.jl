@@ -8,6 +8,17 @@ struct Directional{Dim, T} <: AbstractOperator{0}
 end
 Directional{Dim}(v) where {Dim} = Directional{Dim, typeof(v)}(v)
 
+_is_constant(op::Directional) = eltype(op.v) <: Number
+
+# A constant direction is a combination of first partials, so it composes symbolically. A
+# varying one scales rows, which no action on the basis can express.
+function (op::Directional{Dim})(basis::AbstractBasis) where {Dim}
+    _is_constant(op) || throw(
+        ArgumentError("a spatially varying direction has no action on a basis function")
+    )
+    return SumOperator{0}(ntuple(i -> op.v[i] * Partial(1, i), Dim))(basis)
+end
+
 # Primary interface using unified keyword constructor
 """
     directional(data, v; basis=PHS(3; poly_deg=2), eval_points=data, k, adjl, hermite)
@@ -18,7 +29,7 @@ Build a `RadialBasisOperator` for the directional derivative (∇f⋅v).
 - `data`: Vector of data points
 - `v`: Direction vector. Can be:
   - A single vector of length `Dim` (constant direction)
-  - A vector of vectors matching `length(data)` (spatially-varying direction)
+  - A vector of vectors, one per evaluation point (spatially-varying direction)
 
 # Keyword Arguments
 $(KWARG_DOCS)
@@ -54,39 +65,38 @@ end
 # the direction vector: ∇f⋅v = Σᵢ (∂f/∂xᵢ) * vᵢ
 # ============================================================================
 
-# Helper: validate direction vector dimensions
-function _validate_directional_vector(v, Dim::Int, data_length::Int)
-    return if !(length(v) == Dim || length(v) == data_length)
-        throw(
+function _validate_directional_vector(op::Directional{Dim}, N_eval::Int) where {Dim}
+    v = op.v
+    if _is_constant(op)
+        length(v) == Dim || throw(
             DomainError(
-                "Direction vector length $(length(v)) must equal dimension $Dim or data length $data_length",
-            ),
+                length(v), "a constant direction needs $Dim components, one per dimension"
+            )
+        )
+    else
+        length(v) == N_eval || throw(
+            DomainError(
+                length(v), "a varying direction needs one vector per evaluation point ($N_eval)"
+            )
+        )
+        all(vᵢ -> length(vᵢ) == Dim, v) || throw(
+            DomainError(v, "every direction vector needs $Dim components")
         )
     end
+    return nothing
 end
 
-# Helper: combine gradient weights with direction vector
-function _combine_directional_weights(weights, v, Dim::Int)
-    if length(v) == Dim
-        # Constant direction: simple weighted sum
-        return mapreduce(+, zip(weights, v)) do (w, vᵢ)
-            w * vᵢ
-        end
-    else
-        # Spatially-varying direction: diagonal scaling
-        vv = ntuple(i -> getindex.(v, i), Dim)
-        return mapreduce(+, zip(weights, vv)) do (w, vᵢ)
-            Diagonal(vᵢ) * w
-        end
-    end
+function _combine_directional_weights(op::Directional, weights)
+    components = eachindex(weights)
+    _is_constant(op) && return mapreduce(d -> weights[d] * op.v[d], +, components)
+    return mapreduce(d -> Diagonal(getindex.(op.v, d)) * weights[d], +, components)
 end
 
 # Custom _build_weights: standard (non-Hermite) path
 function _build_weights(ℒ::Directional{Dim}, data, eval_points, adjl, basis; device = CPU()) where {Dim}
-    v = ℒ.v
-    _validate_directional_vector(v, Dim, length(data))
+    _validate_directional_vector(ℒ, length(eval_points))
     weights = _build_weights(Jacobian{Dim}(), data, eval_points, adjl, basis; device = device)
-    return _combine_directional_weights(weights, v, Dim)
+    return _combine_directional_weights(ℒ, weights)
 end
 
 # Custom _build_weights: Hermite path (with boundary conditions)
@@ -101,8 +111,7 @@ function _build_weights(
         normals::AbstractVector{<:AbstractVector};
         device = CPU(),
     ) where {Dim}
-    v = ℒ.v
-    _validate_directional_vector(v, Dim, length(data))
+    _validate_directional_vector(ℒ, length(eval_points))
 
     # Build jacobian weights using Hermite method
     dim = length(first(data))
@@ -127,7 +136,7 @@ function _build_weights(
     )
 
     # Every Jacobian component carries the same boundary rows
-    combined = _combine_directional_weights(weights, v, Dim)
+    combined = _combine_directional_weights(ℒ, weights)
     return _keep_boundary_rows(combined, first(weights), (; is_boundary))
 end
 

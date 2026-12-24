@@ -308,6 +308,18 @@ function _check_compatible(op1::RadialBasisOperator, op2::RadialBasisOperator)
     if op1.adjl != op2.adjl
         throw(ArgumentError("Can not add operators that do not have the same stencils."))
     end
+    if op1.eval_points !== op2.eval_points && op1.eval_points != op2.eval_points
+        throw(ArgumentError("Can not add operators with different evaluation points."))
+    end
+    if op1.basis != op2.basis
+        throw(
+            ArgumentError(
+                "Can not add operators built with different bases " *
+                    "($(print_basis(op1.basis)) and $(print_basis(op2.basis))): the sum stores " *
+                    "one basis, so rebuilding its weights would change the operator."
+            )
+        )
+    end
     if op1.hermite != op2.hermite
         throw(
             ArgumentError("Can not add operators built with different `hermite` boundary data.")
@@ -318,3 +330,25 @@ end
 
 _combine_weights(op, w1, w2) = op(w1, w2)
 _combine_weights(op, w1::Tuple, w2::Tuple) = map((a, b) -> op(a, b), w1, w2)
+_combine_weights(op, w1::Tuple, w2) = _throw_mixed_weights()
+_combine_weights(op, w1, w2::Tuple) = _throw_mixed_weights()
+_throw_mixed_weights() = throw(
+    ArgumentError(
+        "Cannot combine an operator holding one weight matrix (such as Laplacian) with one " *
+            "holding a matrix per dimension (such as Divergence)."
+    )
+)
+
+# Weights of a composition whose terms do not all act on the basis (see _has_basis_action)
+function _build_termwise(s::ScaledOperator, args...; device)
+    w = _build_weights(s.op, args...; device = device)
+    return _keep_boundary_rows(_scale_weights(s.α, w), w, _boundary_flags(args...))
+end
+function _build_termwise(s::SumOperator, args...; device)
+    ws = map(op -> _build_weights(op, args...; device = device), s.ops)
+    combined = reduce((a, b) -> _combine_weights(+, a, b), ws)
+    return _keep_boundary_rows(combined, first(ws), _boundary_flags(args...))
+end
+
+_boundary_flags(data, eval_points, adjl, basis) = nothing
+_boundary_flags(data, eval_points, adjl, basis, is_boundary, bc, normals) = (; is_boundary)
