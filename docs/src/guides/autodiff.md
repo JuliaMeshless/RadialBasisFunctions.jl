@@ -39,7 +39,7 @@ grad[1:5]  # Show first 5 gradient values
 
 The `function_annotation=Enzyme.Const` tells Enzyme that data captured by the loss closure (here the operator `lap`) is constant — we differentiate w.r.t. the input values, never the captures. This is required for the operator-capture pattern above.
 
-This works with any operator type:
+This works with any operator, whatever the shape of its output:
 
 ```@example autodiff
 # Gradient operator (vector-valued)
@@ -169,14 +169,18 @@ grad[1:6]
 
 ## Supported Components
 
-| Component | Enzyme |
-|-----------|:------:|
-| Operator evaluation (`op(values)`) | ✓ |
-| Weight matvec (`weights(op) * x`, `W * x`) | ✓ |
-| Interpolator construction | ✓ |
-| Interpolator evaluation | ✓ |
-| Basis functions (PHS, IMQ, Gaussian) | ✓ |
-| Weight construction (`_build_weights`) | ✓ |
-| Shape parameter (ε) differentiation | ✓ |
+| Component | With respect to |
+|-----------|-----------------|
+| Operator evaluation, `op(values)`, for every operator | the field values |
+| Weight matvec, `weights(op) * x` or `W * x` | `x`, and `W` when it was built inside the loss |
+| Basis functions (PHS, IMQ, Gaussian) | the evaluation point and the center |
+| `Interpolator` construction | the data values (not the nodes or ε) |
+| `Interpolator` evaluation | the evaluation point |
+| Weight construction, `_build_weights`, for `Partial` (first and second order) and `Laplacian`, without `hermite` | data points, evaluation points, and the shape parameter of `IMQ` and `Gaussian` |
 
-In-place evaluation (`op(y, x)`, `mul!(y, op, x)`) is not differentiable — use the out-of-place forms inside losses.
+Outside this table:
+
+- Building an operator inside the loss, such as `laplacian(points)(v)`, is not supported. Build it outside, or call `_build_weights` with a fixed adjacency list if the points themselves are what you differentiate.
+- `_build_weights` for any other operator throws an `ArgumentError`.
+- Batched reverse mode (several shadows at once) is not supported.
+- In-place evaluation (`op(y, x)`, `mul!(y, op, x)`) has no rules. Use the out-of-place forms inside losses.

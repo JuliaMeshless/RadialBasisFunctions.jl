@@ -8,11 +8,11 @@ This extension requires Enzyme to be loaded.
 
 Native rules are provided for:
 - Basis function evaluation: all AbstractRadialBasis subtypes
-- Operator evaluation: `_eval_op(op, x)` for scalar and vector-valued operators
-- Operator call syntax: `op(x)`
+- Operator evaluation, `op(x)`, for every operator
 - Interpolator constructor: `Interpolator(x, y, basis)`
 - Interpolator evaluation: single point and batch
-- Weight construction: `_build_weights` for Partial and Laplacian operators
+- Weight construction: `_build_weights` for Partial and Laplacian operators, with respect to
+  the data points, evaluation points and shape parameter
 """
 module RadialBasisFunctionsEnzymeExt
 
@@ -24,9 +24,9 @@ using LinearAlgebra
 
 # Import internal functions
 import RadialBasisFunctions: _eval_op, RadialBasisOperator, Interpolator, StencilWeights
-import RadialBasisFunctions: accumulate_eval_pullback!, accumulate_weight_cotangent!
+import RadialBasisFunctions: accumulate_eval_pullback!, accumulate_weight_cotangent!, _eval_pullback!
 import RadialBasisFunctions: IMQ, Gaussian, _tangent_basis
-import RadialBasisFunctions: AbstractRadialBasis, Jacobian
+import RadialBasisFunctions: AbstractRadialBasis, print_op
 import RadialBasisFunctions: _build_weights, Partial, Laplacian, _optype
 import RadialBasisFunctions: MonomialBasis
 
@@ -40,20 +40,34 @@ import RadialBasisFunctions: _interpolator_constructor_backward, _interpolator_w
 import RadialBasisFunctions: _build_collocation_matrix!
 
 # =============================================================================
+# Return convention
+# =============================================================================
+
+# EnzymeRules requires the primal (shadow) slot to be `nothing` whenever the config says it
+# is not needed. The tape keeps its own reference to the shadow either way.
+function _augmented_return(config, ::Type{RT}, y, shadow, tape::TT, ::Type{T} = TT) where {RT, TT, T}
+    P = EnzymeRules.needs_primal(config) ? _primal_type(RT) : Nothing
+    S = EnzymeRules.needs_shadow(config) && shadow !== nothing ? _primal_type(RT) : Nothing
+    return EnzymeRules.AugmentedReturn{P, S, T}(
+        P === Nothing ? nothing : y, S === Nothing ? nothing : shadow, tape
+    )
+end
+
+# =============================================================================
 # Basis Function Rules
 # =============================================================================
 
 function EnzymeRules.augmented_primal(
         config::EnzymeRules.RevConfigWidth{1},
         func::EnzymeCore.Const{<:AbstractRadialBasis},
-        ::Type{<:EnzymeCore.Active},
+        ::Type{RT},
         x::EnzymeCore.Duplicated,
         xi::EnzymeCore.Duplicated,
-    )
+    ) where {RT}
     basis = func.val
     y = basis(x.val, xi.val)
     tape = (copy(x.val), copy(xi.val))
-    return EnzymeRules.AugmentedReturn(y, nothing, tape)
+    return _augmented_return(config, RT, y, nothing, tape)
 end
 
 function EnzymeRules.reverse(
@@ -77,14 +91,14 @@ end
 function EnzymeRules.augmented_primal(
         config::EnzymeRules.RevConfigWidth{1},
         func::EnzymeCore.Const{<:AbstractRadialBasis},
-        ::Type{<:EnzymeCore.Active},
+        ::Type{RT},
         x::EnzymeCore.Duplicated,
         xi::EnzymeCore.Const,
-    )
+    ) where {RT}
     basis = func.val
     y = basis(x.val, xi.val)
     tape = (copy(x.val), copy(xi.val))
-    return EnzymeRules.AugmentedReturn(y, nothing, tape)
+    return _augmented_return(config, RT, y, nothing, tape)
 end
 
 function EnzymeRules.reverse(
@@ -104,10 +118,9 @@ function EnzymeRules.reverse(
 end
 
 # =============================================================================
-# Operator Evaluation Rules: _eval_op(op, x)
+# Operator Evaluation Rules: op(x) and _eval_op(op, x), every output rank
 # =============================================================================
 
-# Scalar-valued operator: y = W * x
 function EnzymeRules.augmented_primal(
         config::EnzymeRules.RevConfigWidth{1},
         func::EnzymeCore.Const{typeof(_eval_op)},
@@ -115,9 +128,7 @@ function EnzymeRules.augmented_primal(
         op::EnzymeCore.Const{<:RadialBasisOperator},
         x::EnzymeCore.Duplicated,
     ) where {RT}
-    y = _eval_op(op.val, x.val)
-    shadow = _make_shadow_for_return(RT, y)
-    return EnzymeRules.AugmentedReturn(y, shadow, shadow)
+    return _eval_augmented(config, RT, op.val, x.val)
 end
 
 function EnzymeRules.reverse(
@@ -128,43 +139,36 @@ function EnzymeRules.reverse(
         op::EnzymeCore.Const{<:RadialBasisOperator},
         x::EnzymeCore.Duplicated,
     )
-    shadow = tape
-    Δy = _extract_dret_with_shadow(dret, shadow)
-    # Pullback: Δx = W' * Δy
-    accumulate_eval_pullback!(x.dval, op.val.weights, Δy)
+    _eval_pullback!(x.dval, op.val.ℒ, op.val.weights, _extract_dret_with_shadow(dret, tape))
     return (nothing, nothing)
 end
 
-# Vector-valued operator: y[:,d] = W[d] * x
 function EnzymeRules.augmented_primal(
         config::EnzymeRules.RevConfigWidth{1},
-        func::EnzymeCore.Const{typeof(_eval_op)},
+        op::EnzymeCore.Const{<:RadialBasisOperator},
         ::Type{RT},
-        op::EnzymeCore.Const{<:RadialBasisOperator{<:Jacobian{D}}},
         x::EnzymeCore.Duplicated,
-    ) where {D, RT}
-    y = _eval_op(op.val, x.val)
-    shadow = _make_shadow_for_return(RT, y)
-    return EnzymeRules.AugmentedReturn(y, shadow, shadow)
+    ) where {RT}
+    return _eval_augmented(config, RT, op.val, x.val)
 end
 
 function EnzymeRules.reverse(
         config::EnzymeRules.RevConfigWidth{1},
-        func::EnzymeCore.Const{typeof(_eval_op)},
+        op::EnzymeCore.Const{<:RadialBasisOperator},
         dret,
         tape,
-        op::EnzymeCore.Const{<:RadialBasisOperator{<:Jacobian}},
         x::EnzymeCore.Duplicated,
     )
-    operator = op.val
-    D = length(operator.weights)
-    shadow = tape
-    Δy = _extract_dret_with_shadow(dret, shadow)
-    # Pullback: Δx = Σ_d W[d]' * Δy[:,d]
-    for d in 1:D
-        accumulate_eval_pullback!(x.dval, operator.weights[d], view(Δy, :, d))
-    end
-    return (nothing, nothing)
+    _eval_pullback!(x.dval, op.val.ℒ, op.val.weights, _extract_dret_with_shadow(dret, tape))
+    return (nothing,)
+end
+
+function _eval_augmented(config, ::Type{RT}, op, x) where {RT}
+    # Rebuilds a stale cache first, like a plain call; the reverse pass reads the result
+    RadialBasisFunctions.weights(op)
+    y = _eval_op(op, x)
+    shadow = _make_shadow_for_return(RT, y)
+    return _augmented_return(config, RT, y, shadow, shadow)
 end
 
 # =============================================================================
@@ -195,7 +199,7 @@ function EnzymeRules.augmented_primal(
     # x may be mutated before the reverse pass; the ∂W gather needs its forward value
     x_saved = W isa EnzymeCore.Duplicated ? copy(x.val) : nothing
     tape = (shadow, x_saved)
-    return EnzymeRules.AugmentedReturn(y, shadow, tape)
+    return _augmented_return(config, RT, y, shadow, tape)
 end
 
 function EnzymeRules.reverse(
@@ -218,66 +222,6 @@ function EnzymeRules.reverse(
 end
 
 # =============================================================================
-# Operator Call Rules: op(x)
-# =============================================================================
-
-# Scalar-valued operator call
-function EnzymeRules.augmented_primal(
-        config::EnzymeRules.RevConfigWidth{1},
-        op::EnzymeCore.Const{<:RadialBasisOperator},
-        ::Type{RT},
-        x::EnzymeCore.Duplicated,
-    ) where {RT}
-    operator = op.val
-    y = operator.weights * x.val
-    shadow = _make_shadow_for_return(RT, y)
-    return EnzymeRules.AugmentedReturn(y, shadow, shadow)
-end
-
-function EnzymeRules.reverse(
-        config::EnzymeRules.RevConfigWidth{1},
-        op::EnzymeCore.Const{<:RadialBasisOperator},
-        dret,
-        tape,
-        x::EnzymeCore.Duplicated,
-    )
-    shadow = tape
-    Δy = _extract_dret_with_shadow(dret, shadow)
-    accumulate_eval_pullback!(x.dval, op.val.weights, Δy)
-    return (nothing,)
-end
-
-# Vector-valued operator call
-function EnzymeRules.augmented_primal(
-        config::EnzymeRules.RevConfigWidth{1},
-        op::EnzymeCore.Const{<:RadialBasisOperator{<:Jacobian{D}}},
-        ::Type{RT},
-        x::EnzymeCore.Duplicated,
-    ) where {D, RT}
-    operator = op.val
-    y = _eval_op(operator, x.val)
-    shadow = _make_shadow_for_return(RT, y)
-    return EnzymeRules.AugmentedReturn(y, shadow, shadow)
-end
-
-function EnzymeRules.reverse(
-        config::EnzymeRules.RevConfigWidth{1},
-        op::EnzymeCore.Const{<:RadialBasisOperator{<:Jacobian}},
-        dret,
-        tape,
-        x::EnzymeCore.Duplicated,
-    )
-    operator = op.val
-    D = length(operator.weights)
-    shadow = tape
-    Δy = _extract_dret_with_shadow(dret, shadow)
-    for d in 1:D
-        accumulate_eval_pullback!(x.dval, operator.weights[d], view(Δy, :, d))
-    end
-    return (nothing,)
-end
-
-# =============================================================================
 # Interpolator Rules
 # =============================================================================
 
@@ -285,12 +229,12 @@ end
 function EnzymeRules.augmented_primal(
         config::EnzymeRules.RevConfigWidth{1},
         interp::EnzymeCore.Const{<:Interpolator},
-        ::Type{<:EnzymeCore.Active},
+        ::Type{RT},
         x::EnzymeCore.Duplicated,
-    )
+    ) where {RT}
     y = interp.val(x.val)
     tape = (interp.val, copy(x.val))
-    return EnzymeRules.AugmentedReturn(y, nothing, tape)
+    return _augmented_return(config, RT, y, nothing, tape)
 end
 
 function EnzymeRules.reverse(
@@ -305,6 +249,28 @@ function EnzymeRules.reverse(
     return (nothing,)
 end
 
+# Single point evaluation at an isbits point (SVector), which Enzyme passes Active
+function EnzymeRules.augmented_primal(
+        config::EnzymeRules.RevConfigWidth{1},
+        interp::EnzymeCore.Const{<:Interpolator},
+        ::Type{RT},
+        x::EnzymeCore.Active,
+    ) where {RT}
+    return _augmented_return(config, RT, interp.val(x.val), nothing, nothing)
+end
+
+function EnzymeRules.reverse(
+        config::EnzymeRules.RevConfigWidth{1},
+        interp::EnzymeCore.Const{<:Interpolator},
+        dret::EnzymeCore.Active,
+        tape,
+        x::EnzymeCore.Active{XT},
+    ) where {XT}
+    Δx = zeros(eltype(x.val), length(x.val))
+    _interpolator_point_gradient!(Δx, interp.val, x.val, dret.val)
+    return (XT(Tuple(Δx))::XT,)
+end
+
 # Batch evaluation
 function EnzymeRules.augmented_primal(
         config::EnzymeRules.RevConfigWidth{1},
@@ -315,7 +281,7 @@ function EnzymeRules.augmented_primal(
     ys = interp.val(xs.val)
     shadow = _make_shadow_for_return(RT, ys)
     tape = (interp.val, deepcopy(xs.val), shadow)
-    return EnzymeRules.AugmentedReturn(ys, shadow, tape)
+    return _augmented_return(config, RT, ys, shadow, tape)
 end
 
 function EnzymeRules.reverse(
@@ -371,10 +337,9 @@ function EnzymeRules.augmented_primal(
         zero(x_val), y.dval, zeros(data_type, k), zeros(data_type, npoly), basis_val, mon
     )
     tape = (F, k, shadow)
-    # RT's primal is a UnionAll (MonomialBasis hides a function-type parameter),
-    # so Enzyme requires the explicitly-typed AugmentedReturn with an Any tape
-    PT = _primal_type(RT)
-    return EnzymeRules.AugmentedReturn{PT, PT, Any}(interp, shadow, tape)
+    # RT's primal is a UnionAll (MonomialBasis hides a function-type parameter), so the
+    # tape type cannot be inferred either
+    return _augmented_return(config, RT, interp, shadow, tape, Any)
 end
 
 function EnzymeRules.reverse(
@@ -413,12 +378,12 @@ _interp_shadow(interp::EnzymeCore.MixedDuplicated) = interp.dval[]
 function EnzymeRules.augmented_primal(
         config::EnzymeRules.RevConfigWidth{1},
         interp::DupInterp{<:Interpolator},
-        ::Type{<:EnzymeCore.Active},
+        ::Type{RT},
         x::EnzymeCore.Const,
-    )
+    ) where {RT}
     y = interp.val(x.val)
     tape = copy(x.val)
-    return EnzymeRules.AugmentedReturn(y, nothing, tape)
+    return _augmented_return(config, RT, y, nothing, tape)
 end
 
 function EnzymeRules.reverse(
@@ -442,12 +407,12 @@ end
 function EnzymeRules.augmented_primal(
         config::EnzymeRules.RevConfigWidth{1},
         interp::DupInterp{<:Interpolator},
-        ::Type{<:EnzymeCore.Active},
+        ::Type{RT},
         x::EnzymeCore.Active,
-    )
+    ) where {RT}
     y = interp.val(x.val)
     tape = x.val
-    return EnzymeRules.AugmentedReturn(y, nothing, tape)
+    return _augmented_return(config, RT, y, nothing, tape)
 end
 
 function EnzymeRules.reverse(
@@ -477,7 +442,7 @@ function EnzymeRules.augmented_primal(
     ys = interp.val(xs.val)
     shadow = _make_shadow_for_return(RT, ys)
     tape = (deepcopy(xs.val), shadow)
-    return EnzymeRules.AugmentedReturn(ys, shadow, tape)
+    return _augmented_return(config, RT, ys, shadow, tape)
 end
 
 function EnzymeRules.reverse(
@@ -553,128 +518,102 @@ function _make_enzyme_tangent(::Type{IMQ{T, D}}, _basis::IMQ{T, D}, Δε) where 
     return _tangent_basis(IMQ{T, D}, Δε)
 end
 
-# Shared augmented_primal body for all _build_weights rules
-function _enzyme_augmented_primal_body(ℒ_arg, data, eval_points, adjl, basis, RT, OpType; copy_data = false)
-    op_val = ℒ_arg.val
-    data_val = data.val
-    eval_points_val = eval_points.val
-    adjl_val = adjl.val
-    basis_val = basis.val
+# =============================================================================
+# _build_weights: any combination of active points and shape parameter
+# =============================================================================
 
-    dim_space = length(first(data_val))
-    mon = MonomialBasis(dim_space, basis_val.poly_deg)
-    op_mon = op_val(mon)
-    op_rbf = op_val(basis_val)
+const _ConstOrDup = Union{EnzymeCore.Const, EnzymeCore.Duplicated}
+const _BasisArg = Union{EnzymeCore.Const{<:AbstractRadialBasis}, EnzymeCore.Active{<:AbstractRadialBasis}}
 
+function EnzymeRules.augmented_primal(
+        config::EnzymeRules.RevConfigWidth{1},
+        func::EnzymeCore.Const{typeof(_build_weights)},
+        ::Type{RT},
+        ℒ_arg::EnzymeCore.Const{<:Union{Partial, Laplacian}},
+        data::_ConstOrDup,
+        eval_points::_ConstOrDup,
+        adjl::EnzymeCore.Const,
+        basis::_BasisArg;
+        device = nothing,  # the operator constructors pass it; the build is CPU-only
+    ) where {RT}
+    ℒ = ℒ_arg.val
+    mon = MonomialBasis(length(first(data.val)), basis.val.poly_deg)
     W, cache = _forward_with_cache(
-        data_val, eval_points_val, adjl_val, basis_val, op_rbf, op_mon, mon, OpType
+        data.val, eval_points.val, adjl.val, basis.val, ℒ(basis.val), ℒ(mon), mon, _optype(ℒ)
     )
-
     shadow = _make_shadow_for_return(RT, W)
-    stored_data = copy_data ? deepcopy(data_val) : data_val
-    stored_eval = copy_data ? deepcopy(eval_points_val) : eval_points_val
-    tape = (op_val, cache, adjl_val, basis_val, mon, stored_data, stored_eval, shadow)
-    PT = _primal_type(RT)
-    ST = shadow === nothing ? Nothing : PT
-    return EnzymeRules.AugmentedReturn{PT, ST, typeof(tape)}(W, shadow, tape)
+    # The points may be mutated before the reverse pass
+    tape = (cache, mon, copy(data.val), copy(eval_points.val), shadow)
+    return _augmented_return(config, RT, W, shadow, tape)
 end
 
-# Shared pullback core for all _build_weights reverse rules
-function _enzyme_run_pullback_loop(dret, tape, OpType)
-    op_cached, cache, adjl_val, basis_val, mon, data_val, eval_points_val, shadow = tape
-    ΔW = _extract_dret_with_shadow(dret, shadow)
-
-    grad_Lφ_x, grad_Lφ_xi = _get_grad_funcs(OpType, basis_val, op_cached)
-
-    ΔW_vals = parent(ΔW)
-    return run_build_weights_pullback(
+function EnzymeRules.reverse(
+        config::EnzymeRules.RevConfigWidth{1},
+        func::EnzymeCore.Const{typeof(_build_weights)},
+        dret, tape,
+        ℒ_arg::EnzymeCore.Const{<:Union{Partial, Laplacian}},
+        data::_ConstOrDup,
+        eval_points::_ConstOrDup,
+        adjl::EnzymeCore.Const,
+        basis::_BasisArg;
+        device = nothing,
+    )
+    ℒ = ℒ_arg.val
+    cache, mon, data_val, eval_val, shadow = tape
+    ΔW_vals = parent(_extract_dret_with_shadow(dret, shadow))
+    grad_Lφ_x, grad_Lφ_xi = _get_grad_funcs(_optype(ℒ), basis.val, ℒ)
+    Δdata, Δeval, Δε = run_build_weights_pullback(
         (Δw, eval_idx, neighbors, k) -> extract_stencil_cotangent!(Δw, ΔW_vals, eval_idx, k),
-        cache, adjl_val, eval_points_val, data_val, basis_val, mon, op_cached, OpType,
+        cache, adjl.val, eval_val, data_val, basis.val, mon, ℒ, _optype(ℒ),
         grad_Lφ_x, grad_Lφ_xi
     )
+    _accumulate_points!(data, Δdata)
+    _accumulate_points!(eval_points, Δeval)
+    return (nothing, nothing, nothing, nothing, _basis_cotangent(basis, Δε[]))
 end
 
-# =============================================================================
-# Explicit rules: Duplicated data, Const basis
-# =============================================================================
+_accumulate_points!(::EnzymeCore.Const, Δ) = nothing
+function _accumulate_points!(points::EnzymeCore.Duplicated, Δ)
+    P = eltype(points.dval)
+    for i in eachindex(Δ)
+        points.dval[i] = points.dval[i] + P(Δ[i])
+    end
+    return nothing
+end
 
+_basis_cotangent(::EnzymeCore.Const, Δε) = nothing
+_basis_cotangent(basis::EnzymeCore.Active{B}, Δε) where {B} =
+    _make_enzyme_tangent(B, basis.val, Δε)
+
+# Everything else would send Enzyme into the threaded solver, where it fails with an internal
+# assertion that names neither the operator nor the cause.
 function EnzymeRules.augmented_primal(
         config::EnzymeRules.RevConfigWidth{1},
         func::EnzymeCore.Const{typeof(_build_weights)},
         ::Type{RT},
-        ℒ_arg::EnzymeCore.Const{<:Union{Partial, Laplacian}},
-        data::EnzymeCore.Duplicated,
-        eval_points::EnzymeCore.Duplicated,
-        adjl::EnzymeCore.Const,
-        basis::EnzymeCore.Const{<:AbstractRadialBasis},
+        ℒ_arg::EnzymeCore.Annotation,
+        args::EnzymeCore.Annotation...;
+        kwargs...,
     ) where {RT}
-    return _enzyme_augmented_primal_body(ℒ_arg, data, eval_points, adjl, basis, RT, _optype(ℒ_arg.val); copy_data = true)
-end
-
-function EnzymeRules.reverse(
-        config::EnzymeRules.RevConfigWidth{1},
-        func::EnzymeCore.Const{typeof(_build_weights)},
-        dret, tape,
-        ℒ_arg::EnzymeCore.Const{<:Union{Partial, Laplacian}},
-        data::EnzymeCore.Duplicated,
-        eval_points::EnzymeCore.Duplicated,
-        adjl::EnzymeCore.Const,
-        basis::EnzymeCore.Const{<:AbstractRadialBasis},
+    throw(
+        ArgumentError(
+            "weight construction is differentiable only for Partial and Laplacian operators " *
+                "without `hermite` boundary conditions, not for $(print_op(ℒ_arg.val)) as called " *
+                "here. If the points and basis are constant, build the operator outside the " *
+                "differentiated function."
+        )
     )
-    return _enzyme_reverse_duplicated_data!(dret, tape, data, eval_points, _optype(ℒ_arg.val))
-end
-
-# Shared reverse for Duplicated data, Const basis
-function _enzyme_reverse_duplicated_data!(dret, tape, data, eval_points, OpType)
-    Δdata_raw, Δeval_raw, _ = _enzyme_run_pullback_loop(dret, tape, OpType)
-
-    SV_data = eltype(data.dval)
-    for i in eachindex(Δdata_raw)
-        data.dval[i] = data.dval[i] + SV_data(Δdata_raw[i])
-    end
-    SV_eval = eltype(eval_points.dval)
-    for i in eachindex(Δeval_raw)
-        eval_points.dval[i] = eval_points.dval[i] + SV_eval(Δeval_raw[i])
-    end
-
-    return (nothing, nothing, nothing, nothing, nothing)
-end
-
-# =============================================================================
-# Explicit rules: Const data, Active basis (shape parameter optimization)
-# =============================================================================
-
-function EnzymeRules.augmented_primal(
-        config::EnzymeRules.RevConfigWidth{1},
-        func::EnzymeCore.Const{typeof(_build_weights)},
-        ::Type{RT},
-        ℒ_arg::EnzymeCore.Const{<:Union{Partial, Laplacian}},
-        data::EnzymeCore.Const,
-        eval_points::EnzymeCore.Const,
-        adjl::EnzymeCore.Const,
-        basis::EnzymeCore.Active{B},
-    ) where {RT, B <: AbstractRadialBasis}
-    return _enzyme_augmented_primal_body(ℒ_arg, data, eval_points, adjl, basis, RT, _optype(ℒ_arg.val))
 end
 
 function EnzymeRules.reverse(
         config::EnzymeRules.RevConfigWidth{1},
         func::EnzymeCore.Const{typeof(_build_weights)},
         dret, tape,
-        ℒ_arg::EnzymeCore.Const{<:Union{Partial, Laplacian}},
-        data::EnzymeCore.Const,
-        eval_points::EnzymeCore.Const,
-        adjl::EnzymeCore.Const,
-        basis::EnzymeCore.Active{B},
-    ) where {B <: AbstractRadialBasis}
-    return _enzyme_reverse_active_basis!(dret, tape, B, _optype(ℒ_arg.val))
-end
-
-# Shared reverse for Const data, Active basis
-function _enzyme_reverse_active_basis!(dret, tape, ::Type{B}, OpType) where {B <: AbstractRadialBasis}
-    _, _, Δε_acc = _enzyme_run_pullback_loop(dret, tape, OpType)
-    Δbasis = _make_enzyme_tangent(B, tape[4], Δε_acc[])
-    return (nothing, nothing, nothing, nothing, Δbasis)
+        ℒ_arg::EnzymeCore.Annotation,
+        args::EnzymeCore.Annotation...;
+        kwargs...,
+    )
+    return ntuple(Returns(nothing), length(args) + 1)
 end
 
 end # module

@@ -16,8 +16,9 @@ _stencil_factorization(A::AbstractMatrix) = bunchkaufman!(Symmetric(copy(A), :U)
 Forward pass that builds weights while caching intermediate results for backward pass.
 
 Returns: (W, cache) where W is the `StencilWeights` weight matrix and cache contains
-per-stencil factorizations and solutions needed for the pullback. Must produce bitwise
-the same weights as the primal build so the two paths are interchangeable.
+per-stencil factorizations and solutions needed for the pullback. Must produce the same
+weights as the primal build. Only translation-invariant operators may use it: stencils are
+always solved in coordinates relative to their evaluation point.
 """
 function _forward_with_cache(
         data::AbstractVector,
@@ -30,16 +31,9 @@ function _forward_with_cache(
         ::Type{ℒType},
     ) where {Dim, Deg, ℒType}
     TD = eltype(first(data))
-    k = length(first(adjl))
-    if any(neighbors -> length(neighbors) != k, adjl)
-        throw(
-            ArgumentError(
-                "stencil-wise (ELL) weight storage requires a uniform stencil size; " *
-                    "adjl contains stencils of differing lengths"
-            )
-        )
-    end
-    nmon = Deg >= 0 ? binomial(Dim + Deg, Deg) : 0
+    k = _uniform_stencil_size(adjl)
+    _check_stencil_size(k, Dim, Deg)
+    nmon = binomial(Dim + Deg, Dim)
     n = k + nmon
     N_eval = length(eval_points)
     N_data = length(data)
@@ -60,14 +54,16 @@ function _forward_with_cache(
     # Pre-allocate workspace outside the loop
     A_full = zeros(TD, n, n)
     b = zeros(TD, n, num_ops)
+    local_data = Vector{eltype(data)}(undef, k)
+    check = ReproductionCheck{TD}(nmon, num_ops)
 
     # Process each evaluation point
     for eval_idx in 1:N_eval
         neighbors = adjl[eval_idx]
         eval_point = eval_points[eval_idx]
 
-        # Use view instead of allocating new vector
-        local_data = view(data, neighbors)
+        # Coordinates relative to the evaluation point, matching the primal build
+        _gather_stencil!(local_data, data, neighbors, eval_point)
 
         # Reset and reuse pre-allocated collocation matrix
         fill!(A_full, zero(TD))
@@ -77,12 +73,14 @@ function _forward_with_cache(
         # Reset and reuse pre-allocated RHS
         fill!(b, zero(TD))
         b_vec = view(b, :, 1)
-        _build_rhs!(b_vec, ℒrbf, ℒmon, local_data, eval_point, basis, mon, k)
+        _build_rhs!(b_vec, ℒrbf, ℒmon, local_data, zero(eval_point), basis, mon, k)
 
         # Factorize once (symmetric indefinite due to zero block); the backward
         # pass reuses the factorization for O(n²) adjoint solves
         F = _stencil_factorization(A_full)
         λ = F \ b
+        _reproduces_polynomials!(check, λ, b, local_data, mon, k) ||
+            throw(StencilError(eval_idx, collect(Int, neighbors), nmon))
 
         # Store the stencil's column of the ELL layout
         @inbounds for (local_idx, global_idx) in enumerate(neighbors)

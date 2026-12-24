@@ -65,7 +65,7 @@ function backward_linear_solve!(
 end
 
 """
-    backward_collocation!(Δdata, ΔA, ∇p, neighbors, data, basis, mon, k)
+    backward_collocation!(Δdata, Δeval_point, ΔA, ∇p, neighbors, data, basis, mon, k)
 
 Chain rule through collocation matrix construction.
 
@@ -77,13 +77,17 @@ For RBF block (using ∇φ from existing basis_rules):
   Δxi += ΔA[i,j] * ∇φ(xi, xj)
   Δxj -= ΔA[i,j] * ∇φ(xi, xj)  (by symmetry of φ(x-y))
 
-For polynomial block:
-  Δxi += ΔA[i,k+j] * ∇pⱼ(xi)
+For polynomial block, with `data` holding coordinates relative to the evaluation point e:
+  Δxi += ΔA[i,k+j] * ∇pⱼ(xi),   Δe -= ΔA[i,k+j] * ∇pⱼ(xi)
+
+That is the only way the polynomials depend on e: the right-hand side ℒpⱼ is taken at the
+origin, so it is constant for every degree.
 
 Note: A is symmetric, so we need to handle both triangles.
 """
 function backward_collocation!(
         Δdata::Vector{Vector{T}},
+        Δeval_point::Vector{T},
         ΔA::AbstractMatrix{T},
         ∇p::AbstractMatrix{T},
         neighbors::Vector{Int},
@@ -141,6 +145,7 @@ function backward_collocation!(
                 # In-place accumulation without broadcast allocation
                 for d in 1:Dim
                     Δdata_i[d] += scale * ∇p[j, d]
+                    Δeval_point[d] -= scale * ∇p[j, d]
                 end
             end
         end
@@ -150,15 +155,10 @@ function backward_collocation!(
 end
 
 """
-    backward_rhs!(Δdata, Δeval_point, Δb, neighbors, eval_point, data, basis, k, grad_Lφ_x, grad_Lφ_xi; poly_backward!=nothing)
+    backward_rhs!(Δdata, Δeval_point, Δb, neighbors, eval_point, data, k, grad_Lφ_x, grad_Lφ_xi)
 
-Chain rule through RHS vector construction for any operator.
-
-RBF section (shared by all operators):
-  b[i] = ℒφ(eval_point, xi) → accumulate ∂/∂eval_point and ∂/∂xi
-
-Polynomial section (Partial only — Laplacian gives constants, no gradient):
-  b[k+j] = ℒpⱼ(eval_point) → passed as optional `poly_backward!` closure
+Chain rule through the RBF section of the RHS, `b[i] = ℒφ(eval_point, xi)`. The polynomial
+section is constant (see [`backward_collocation!`](@ref)).
 """
 function backward_rhs!(
         Δdata::Vector{Vector{T}},
@@ -167,17 +167,12 @@ function backward_rhs!(
         neighbors::Vector{Int},
         eval_point,
         data::AbstractVector,
-        basis::AbstractRadialBasis,
         k::Int,
         grad_Lφ_x,
-        grad_Lφ_xi;
-        poly_backward!::F = nothing,
-    ) where {T, F}
+        grad_Lφ_xi,
+    ) where {T}
     num_ops = size(Δb, 2)
-    n = size(Δb, 1)
-    nmon = n - k
 
-    # RBF section: b[i] = ℒφ(eval_point, xi)
     @inbounds for i in 1:k
         xi = data[neighbors[i]]
         Δdata_i = Δdata[neighbors[i]]
@@ -191,171 +186,6 @@ function backward_rhs!(
                 Δeval_point[d] += Δb_val * ∇Lφ_x[d]
                 Δdata_i[d] += Δb_val * ∇Lφ_xi[d]
             end
-        end
-    end
-
-    # Polynomial section (only for Partial)
-    if poly_backward! !== nothing && nmon > 0
-        poly_backward!(Δeval_point, Δb, k, nmon, num_ops)
-    end
-
-    return nothing
-end
-
-"""
-    _backward_partial_polynomial_section!(Δeval_point, Δb, k, nmon, dim, num_ops)
-
-Backward pass through the polynomial section of the RHS for Partial operator.
-
-For monomials in 2D with poly_deg=2 (1, x, y, xy, x², y²):
-  ∂/∂x gives: 0, 1, 0, y, 2x, 0
-
-The gradients of these w.r.t. eval_point are:
-  ∂(0)/∂(x,y) = (0, 0)
-  ∂(1)/∂(x,y) = (0, 0)
-  ∂(0)/∂(x,y) = (0, 0)
-  ∂(y)/∂(x,y) = (0, 1)  -> b[4] contributes to Δeval_point[2]
-  ∂(2x)/∂(x,y) = (2, 0) -> b[5] contributes 2 to Δeval_point[1]
-  ∂(0)/∂(x,y) = (0, 0)
-
-This is equivalent to computing the mixed second derivatives ∂²pⱼ/∂x[dim]∂x[d].
-"""
-function _backward_partial_polynomial_section!(
-        Δeval_point::Vector{T},
-        Δb::AbstractVecOrMat{T},
-        k::Int,
-        nmon::Int,
-        dim::Int,
-        num_ops::Int,
-    ) where {T}
-    D = length(Δeval_point)
-
-    # The contribution depends on spatial dimension and polynomial degree
-    # For poly_deg=2, we have known patterns of non-zero second derivatives
-    if D == 1
-        _backward_partial_poly_1d!(Δeval_point, Δb, k, nmon, dim, num_ops)
-    elseif D == 2
-        _backward_partial_poly_2d!(Δeval_point, Δb, k, nmon, dim, num_ops)
-    elseif D == 3
-        _backward_partial_poly_3d!(Δeval_point, Δb, k, nmon, dim, num_ops)
-    else
-        throw(
-            ArgumentError(
-                "Polynomial backward pass not implemented for D=$D (only D=1,2,3 supported)",
-            ),
-        )
-    end
-    return nothing
-end
-
-"""Backward pass for polynomial section in 1D."""
-function _backward_partial_poly_1d!(
-        Δeval_point::Vector{T},
-        Δb::AbstractVecOrMat{T},
-        k::Int,
-        nmon::Int,
-        dim::Int,
-        num_ops::Int,
-    ) where {T}
-    # 1D monomials up to degree 2: 1, x, x²
-    # ∂/∂x gives: 0, 1, 2x
-    # Second derivatives ∂²/∂x²: 0, 0, 2
-    # Only x² term contributes, at index k+3 (if nmon >= 3)
-    if nmon >= 3
-        @inbounds for op_idx in 1:num_ops
-            Δeval_point[1] += Δb[k + 3, op_idx] * 2
-        end
-    end
-    return nothing
-end
-
-"""Backward pass for polynomial section in 2D."""
-function _backward_partial_poly_2d!(
-        Δeval_point::Vector{T},
-        Δb::AbstractVecOrMat{T},
-        k::Int,
-        nmon::Int,
-        dim::Int,
-        num_ops::Int,
-    ) where {T}
-    # 2D monomials with poly_deg=2: 1, x, y, xy, x², y² (nmon=6)
-    # 2D monomials with poly_deg=1: 1, x, y (nmon=3)
-    # 2D monomials with poly_deg=0: 1 (nmon=1)
-
-    if nmon < 4
-        # poly_deg <= 1: all second derivatives are zero
-        return nothing
-    end
-
-    # For poly_deg=2 (nmon=6):
-    # ∂/∂x gives: 0, 1, 0, y, 2x, 0
-    # ∂/∂y gives: 0, 0, 1, x, 0, 2y
-    #
-    # Second derivatives for ∂/∂x (dim=1):
-    #   ∂(y)/∂y = 1 at index k+4, contributes to Δeval_point[2]
-    #   ∂(2x)/∂x = 2 at index k+5, contributes to Δeval_point[1]
-    #
-    # Second derivatives for ∂/∂y (dim=2):
-    #   ∂(x)/∂x = 1 at index k+4, contributes to Δeval_point[1]
-    #   ∂(2y)/∂y = 2 at index k+6, contributes to Δeval_point[2]
-
-    if dim == 1  # ∂/∂x operator
-        @inbounds for op_idx in 1:num_ops
-            Δeval_point[2] += Δb[k + 4, op_idx]  # from xy term: ∂(y)/∂y = 1
-            Δeval_point[1] += Δb[k + 5, op_idx] * 2  # from x² term: ∂(2x)/∂x = 2
-        end
-    elseif dim == 2  # ∂/∂y operator
-        @inbounds for op_idx in 1:num_ops
-            Δeval_point[1] += Δb[k + 4, op_idx]  # from xy term: ∂(x)/∂x = 1
-            Δeval_point[2] += Δb[k + 6, op_idx] * 2  # from y² term: ∂(2y)/∂y = 2
-        end
-    end
-
-    return nothing
-end
-
-"""Backward pass for polynomial section in 3D."""
-function _backward_partial_poly_3d!(
-        Δeval_point::Vector{T},
-        Δb::AbstractVecOrMat{T},
-        k::Int,
-        nmon::Int,
-        dim::Int,
-        num_ops::Int,
-    ) where {T}
-    # 3D monomials with poly_deg=2: 1, x, y, z, xy, xz, yz, x², y², z² (nmon=10)
-    # 3D monomials with poly_deg=1: 1, x, y, z (nmon=4)
-
-    if nmon < 5
-        # poly_deg <= 1: all second derivatives are zero
-        return nothing
-    end
-
-    # For poly_deg=2 (nmon=10):
-    # Monomial order: 1, x, y, z, xy, xz, yz, x², y², z²
-    #                 1  2  3  4  5   6   7   8   9   10
-    #
-    # ∂/∂x gives: 0, 1, 0, 0, y, z, 0, 2x, 0, 0
-    # ∂/∂y gives: 0, 0, 1, 0, x, 0, z, 0, 2y, 0
-    # ∂/∂z gives: 0, 0, 0, 1, 0, x, y, 0, 0, 2z
-
-    if dim == 1  # ∂/∂x operator
-        @inbounds for op_idx in 1:num_ops
-            Δeval_point[2] += Δb[k + 5, op_idx]  # from xy: ∂(y)/∂y = 1
-            Δeval_point[3] += Δb[k + 6, op_idx]  # from xz: ∂(z)/∂z = 1
-            Δeval_point[1] += Δb[k + 8, op_idx] * 2  # from x²: ∂(2x)/∂x = 2
-        end
-    elseif dim == 2  # ∂/∂y operator
-        @inbounds for op_idx in 1:num_ops
-            Δeval_point[1] += Δb[k + 5, op_idx]  # from xy: ∂(x)/∂x = 1
-            Δeval_point[3] += Δb[k + 7, op_idx]  # from yz: ∂(z)/∂z = 1
-            Δeval_point[2] += Δb[k + 9, op_idx] * 2  # from y²: ∂(2y)/∂y = 2
-        end
-    elseif dim == 3  # ∂/∂z operator
-        @inbounds for op_idx in 1:num_ops
-            Δeval_point[1] += Δb[k + 6, op_idx]  # from xz: ∂(x)/∂x = 1
-            Δeval_point[2] += Δb[k + 7, op_idx]  # from yz: ∂(y)/∂y = 1
-            Δeval_point[3] += Δb[k + 10, op_idx] * 2  # from z²: ∂(2z)/∂z = 2
         end
     end
 
@@ -428,7 +258,7 @@ function backward_rhs_ε!(
 end
 
 """
-    backward_stencil_with_ε!(Δdata, Δeval_point, Δε_acc, Δw, ΔA, Δb, Δλ, ∇p, cache, neighbors, eval_point, data, basis, mon, k, grad_Lφ_x, grad_Lφ_xi; poly_backward!=nothing, ∂Lφ_∂ε_fn=nothing)
+    backward_stencil_with_ε!(Δdata, Δeval_point, Δε_acc, Δw, ΔA, Δb, Δλ, ∇p, cache, neighbors, eval_point, data, basis, mon, k, grad_Lφ_x, grad_Lφ_xi, ∂Lφ_∂ε_fn)
 
 Complete backward pass for a single stencil including shape parameter gradient.
 
@@ -439,9 +269,7 @@ Combines:
 4. backward_rhs! → chain Δb to Δdata and Δeval_point
 5. backward_rhs_ε! → chain Δb to Δε
 
-Optional closures:
-- `poly_backward!`: polynomial section gradient (Partial only)
-- `∂Lφ_∂ε_fn`: shape parameter derivative function (IMQ/Gaussian only)
+`∂Lφ_∂ε_fn(x, xi)` is the shape-parameter derivative of ℒφ, zero for PHS.
 """
 function backward_stencil_with_ε!(
         Δdata::Vector{Vector{T}},
@@ -460,20 +288,16 @@ function backward_stencil_with_ε!(
         mon::MonomialBasis{Dim, Deg},
         k::Int,
         grad_Lφ_x,
-        grad_Lφ_xi;
-        poly_backward!::F1 = nothing,
-        ∂Lφ_∂ε_fn::F2 = nothing,
-    ) where {T, Dim, Deg, F1, F2}
+        grad_Lφ_xi,
+        ∂Lφ_∂ε_fn,
+    ) where {T, Dim, Deg}
     backward_linear_solve!(ΔA, Δb, Δλ, Δw, cache)
-    backward_collocation!(Δdata, ΔA, ∇p, neighbors, data, basis, mon, k)
+    backward_collocation!(Δdata, Δeval_point, ΔA, ∇p, neighbors, data, basis, mon, k)
     backward_collocation_ε!(Δε_acc, ΔA, neighbors, data, basis, k)
     backward_rhs!(
-        Δdata, Δeval_point, Δb, neighbors, eval_point, data, basis, k,
-        grad_Lφ_x, grad_Lφ_xi; poly_backward! = poly_backward!
+        Δdata, Δeval_point, Δb, neighbors, eval_point, data, k, grad_Lφ_x, grad_Lφ_xi
     )
-    if ∂Lφ_∂ε_fn !== nothing
-        backward_rhs_ε!(Δε_acc, Δb, neighbors, eval_point, data, k, ∂Lφ_∂ε_fn)
-    end
+    backward_rhs_ε!(Δε_acc, Δb, neighbors, eval_point, data, k, ∂Lφ_∂ε_fn)
 
     return nothing
 end

@@ -239,6 +239,23 @@ By symmetry, always the negation of the `_wrt_x` version.
 grad_applied_partial_wrt_xi(b, dim::Int) = negate_grad(grad_applied_partial_wrt_x(b, dim))
 
 """
+    grad_applied_second_partial_wrt_x(basis, dim)
+
+Get gradient of `∂²φ/∂x[dim]²` w.r.t. evaluation point: the third derivatives
+`∂ⱼ∂_dim∂_dim φ` (see `src/basis/radial_derivatives.jl`).
+"""
+function grad_applied_second_partial_wrt_x(basis::AbstractRadialBasis, dim::Int)
+    return function (x::StaticArraysCore.StaticVector{N, T}, xi) where {N, T}
+        Δ = x .- xi
+        _, f₂, f₃ = _radial_factors(basis, sum(abs2, Δ))
+        Δ_d = Δ[dim]
+        return StaticArraysCore.SVector{N, T}(
+            ntuple(j -> (Δ[j] + 2 * (j == dim) * Δ_d) * f₂ + Δ_d^2 * Δ[j] * f₃, Val(N))
+        )
+    end
+end
+
+"""
     grad_applied_laplacian_wrt_x(basis)
 
 Get gradient of applied Laplacian operator w.r.t. evaluation point.

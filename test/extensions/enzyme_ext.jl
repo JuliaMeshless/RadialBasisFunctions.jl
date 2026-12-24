@@ -1,5 +1,7 @@
 include("ad_test_utils.jl")
 using Enzyme
+import RadialBasisFunctions as RBF
+using Random: MersenneTwister
 
 # Loss closures are passed as Const(loss): we differentiate w.r.t. the data or
 # shape parameter, never the closure's captured operator/points, and Enzyme
@@ -153,7 +155,116 @@ end
     end
 end
 
-@testset "Enzyme Extension - Loading" begin
-    @test Base.find_package("Enzyme") !== nothing
-    @test true
+# Directional derivative of `f` at 0 by 4th-order central differences
+central(f, h) = (8 * (f(h) - f(-h)) - (f(2h) - f(-2h))) / 12h
+
+weight_loss(ℒ, x, e, adjl, basis, c) = sum(c .* parent(RBF._build_weights(ℒ, x, e, adjl, basis)))
+
+const WEIGHT_CASES = (
+    (1, PHS(3; poly_deg = 3)),
+    (2, PHS(3; poly_deg = 2)), (2, PHS(5; poly_deg = 3)),
+    (2, IMQ(3.0; poly_deg = 2)), (2, Gaussian(3.0; poly_deg = 3)),
+    (3, PHS(3; poly_deg = 3)),
+)
+
+@testset "weight gradients: $(D)D, $(RBF.print_basis(basis)), poly_deg = $(basis.poly_deg), $(RBF.print_op(ℒ))" for
+    (D, basis) in WEIGHT_CASES, ℒ in (Partial(1, D), Partial(2, 1), Laplacian())
+
+    rng = MersenneTwister(11)
+    deg = basis.poly_deg
+    side = (14, 7, 5)[D]
+    x = [
+        SVector(Tuple(I) ./ side) + 0.25 / side .* (rand(rng, SVector{D, Float64}) .- 0.5)
+            for I in vec(CartesianIndices(ntuple(_ -> side, D)))
+    ]
+    # Evaluation points of their own, so their gradient is not mixed with the data's
+    e = map(p -> p .+ 0.04 / side, x[1:6])
+    adjl = find_neighbors(x, e, min(length(x), 2 * binomial(deg + D, D)))
+    c = randn(rng, length(first(adjl)), length(e))
+
+    dx, de = Enzyme.make_zero(x), Enzyme.make_zero(e)
+    mode = Enzyme.set_runtime_activity(Reverse)
+    Enzyme.autodiff(
+        mode, Const(weight_loss), Active, Const(ℒ), Duplicated(x, dx), Duplicated(e, de),
+        Const(adjl), Const(basis), Const(c),
+    )
+    vx, ve = randn(rng, eltype(x), length(x)), randn(rng, eltype(e), length(e))
+    fd_x = central(h -> weight_loss(ℒ, x .+ h .* vx, e, adjl, basis, c), 1.0e-5)
+    fd_e = central(h -> weight_loss(ℒ, x, e .+ h .* ve, adjl, basis, c), 1.0e-5)
+    @test sum(dot.(dx, vx)) ≈ fd_x rtol = 1.0e-3
+    @test sum(dot.(de, ve)) ≈ fd_e rtol = 1.0e-3
+
+    if basis isa Union{IMQ, Gaussian}
+        B = basis isa IMQ ? IMQ : Gaussian
+        loss_ε(ε, x, e, adjl, ℒ, c) = weight_loss(ℒ, x, e, adjl, B(ε; poly_deg = deg), c)
+        dε = Enzyme.autodiff(
+            mode, Const(loss_ε), Active, Active(basis.ε),
+            Const(x), Const(e), Const(adjl), Const(ℒ), Const(c),
+        )[1][1]
+        @test dε ≈ central(h -> loss_ε(basis.ε + h, x, e, adjl, ℒ, c), 1.0e-4) rtol = 1.0e-3
+    end
+end
+
+@testset "evaluation gradients: $(D)D" for D in (2, 3)
+    rng = MersenneTwister(12)
+    x = rand(rng, SVector{D, Float64}, 80)
+    scalar, vector = rand(rng, 80), rand(rng, 80, D)
+    varying = map(normalize, rand(rng, SVector{D, Float64}, 80))
+    cases = (
+        ("laplacian", laplacian(x), scalar), ("laplacian, columns", laplacian(x), vector),
+        ("gradient", RBF.gradient(x), scalar), ("jacobian", RBF.jacobian(x), vector),
+        ("hessian", RBF.hessian(x), scalar), ("hessian, columns", RBF.hessian(x), vector),
+        ("divergence", divergence(x), vector), ("curl", curl(x), vector),
+        ("strain rate", strain_rate(x), vector), ("rotation rate", rotation_rate(x), vector),
+        ("scaled divergence", 2 * divergence(x), vector),
+        ("varying direction", directional(x, varying), scalar),
+    )
+    @testset "$name" for (name, op, u) in cases
+        c = randn(rng, size(op(u)))
+        loss(z) = sum(c .* op(z) .^ 2)
+        du = zero(u)
+        Enzyme.autodiff(Reverse, Const(loss), Active, Duplicated(copy(u), du))
+        v = randn(rng, size(u))
+        @test dot(du, v) ≈ central(h -> loss(u .+ h .* v), 1.0e-4) rtol = 1.0e-7
+    end
+end
+
+@testset "failure modes that used to be silent" begin
+    rng = MersenneTwister(13)
+    x = rand(rng, SVector{2, Float64}, 60)
+    u = rand(rng, 60)
+    adjl = find_neighbors(x, 12)
+
+    # A NaN loss must not look like a converged one
+    nan_loss(x, adjl, basis) = NaN * sum(parent(RBF._build_weights(Laplacian(), x, x, adjl, basis)))
+    dx = Enzyme.make_zero(x)
+    mode = Enzyme.set_runtime_activity(Reverse)
+    Enzyme.autodiff(mode, Const(nan_loss), Active, Duplicated(x, dx), Const(adjl), Const(PHS(3)))
+    @test any(p -> any(isnan, p), dx)
+
+    # A stale operator is rebuilt before it is differentiated
+    moved = copy(x)
+    op = laplacian(moved)
+    moved .*= 2
+    RBF.invalidate_cache!(op)
+    du = zero(u)
+    Enzyme.autodiff(Reverse, Const(z -> sum(abs2, op(z))), Active, Duplicated(copy(u), du))
+    W = Matrix(weights(laplacian(moved)))
+    @test du ≈ 2 * W' * (W * u)
+end
+
+@testset "reverse Jacobian, which does not ask for the primal" begin
+    x = rand(MersenneTwister(14), SVector{2, Float64}, 40)
+    lap = laplacian(x)
+    @test Enzyme.jacobian(Reverse, Const(lap), rand(40))[1] ≈ Matrix(weights(lap))
+end
+
+@testset "unsupported weight construction names the operator" begin
+    x = rand(MersenneTwister(15), SVector{2, Float64}, 40)
+    adjl = find_neighbors(x, 12)
+    loss(x, adjl, basis) = sum(abs2, parent(RBF._build_weights(MixedPartial(1, 2), x, x, adjl, basis)))
+    @test_throws "Partial and Laplacian" Enzyme.autodiff(
+        Enzyme.set_runtime_activity(Reverse), Const(loss), Active,
+        Duplicated(x, Enzyme.make_zero(x)), Const(adjl), Const(PHS(3)),
+    )
 end

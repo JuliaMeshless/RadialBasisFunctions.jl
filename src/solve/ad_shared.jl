@@ -19,36 +19,26 @@ _optype(::Laplacian) = Laplacian
 Get gradient functions for the given operator type and basis.
 Returns (grad_Lφ_x, grad_Lφ_xi) tuple.
 """
-_get_grad_funcs(::Type{<:Partial}, basis, ℒ) = (
-    grad_applied_partial_wrt_x(basis, ℒ.dim),
-    grad_applied_partial_wrt_xi(basis, ℒ.dim),
-)
+function _get_grad_funcs(::Type{<:Partial}, basis, ℒ)
+    grad_x = ℒ.order == 1 ? grad_applied_partial_wrt_x(basis, ℒ.dim) :
+        grad_applied_second_partial_wrt_x(basis, ℒ.dim)
+    return grad_x, negate_grad(grad_x)
+end
 _get_grad_funcs(::Type{<:Laplacian}, basis, ℒ) = (
     grad_applied_laplacian_wrt_x(basis),
     grad_applied_laplacian_wrt_xi(basis),
 )
 
 """
-    _get_rhs_closures(OpType, ℒ, basis)
+    _get_ε_func(OpType, ℒ, basis)
 
-Get operator-specific closures for `backward_stencil_with_ε!`.
-Returns `(poly_backward!, ∂Lφ_∂ε_fn)` keyword arguments.
-
-- Partial: polynomial section backward + partial ε derivative
-- Laplacian: no polynomial backward + laplacian ε derivative
+`(x, xi) -> ∂(ℒφ)/∂ε`, the shape-parameter derivative of the applied operator.
 """
-function _get_rhs_closures(::Type{<:Partial}, ℒ, basis)
-    dim = ℒ.dim
-    poly_backward! = (Δeval_point, Δb, k, nmon, num_ops) ->
-    _backward_partial_polynomial_section!(Δeval_point, Δb, k, nmon, dim, num_ops)
-    ∂Lφ_∂ε_fn = (x, xi) -> ∂Partial_φ_∂ε(basis, dim, x, xi)
-    return poly_backward!, ∂Lφ_∂ε_fn
+function _get_ε_func(::Type{<:Partial}, ℒ, basis)
+    ℒ.order == 1 && return (x, xi) -> ∂Partial_φ_∂ε(basis, ℒ.dim, x, xi)
+    return (x, xi) -> ∂SecondPartial_φ_∂ε(basis, ℒ.dim, x, xi)
 end
-
-function _get_rhs_closures(::Type{<:Laplacian}, ℒ, basis)
-    ∂Lφ_∂ε_fn = (x, xi) -> ∂Laplacian_φ_∂ε(basis, x, xi)
-    return nothing, ∂Lφ_∂ε_fn
-end
+_get_ε_func(::Type{<:Laplacian}, ℒ, basis) = (x, xi) -> ∂Laplacian_φ_∂ε(basis, x, xi)
 
 """
     build_weights_pullback_loop!(Δdata, Δeval, Δε_acc, ΔW_extractor, ws, cache, adjl,
@@ -89,7 +79,7 @@ function build_weights_pullback_loop!(
     N_eval = length(eval_points)
     k = cache.k
 
-    poly_backward!, ∂Lφ_∂ε_fn = _get_rhs_closures(OpType, ℒ, basis)
+    ∂Lφ_∂ε_fn = _get_ε_func(OpType, ℒ, basis)
 
     for eval_idx in 1:N_eval
         neighbors = adjl[eval_idx]
@@ -101,10 +91,12 @@ function build_weights_pullback_loop!(
         fill!(ws.Δw, zero(T))
         ΔW_extractor(ws.Δw, eval_idx, neighbors, k)
 
-        if sum(abs, ws.Δw) > 0
-            # Gather stencil points and reset the accumulator buffers for reuse
+        # Not `sum(abs, Δw) > 0`: that is false for NaN, which must reach the gradient
+        if !all(iszero, ws.Δw)
+            # Gather stencil points relative to the evaluation point, as the forward pass
+            # solved them, and reset the accumulator buffers for reuse
             for (local_idx, global_idx) in enumerate(neighbors)
-                ws.local_data[local_idx] = data[global_idx]
+                ws.local_data[local_idx] = data[global_idx] - eval_point
             end
             for v in ws.Δlocal_data
                 fill!(v, zero(T))
@@ -113,10 +105,8 @@ function build_weights_pullback_loop!(
 
             backward_stencil_with_ε!(
                 ws.Δlocal_data, ws.Δeval_pt, Δε_acc, ws.Δw, ws.ΔA, ws.Δb, ws.Δλ, ws.∇p,
-                stencil_cache, ws.local_idx, eval_point, ws.local_data, basis, mon, k,
-                grad_Lφ_x, grad_Lφ_xi;
-                poly_backward! = poly_backward!,
-                ∂Lφ_∂ε_fn = ∂Lφ_∂ε_fn,
+                stencil_cache, ws.local_idx, zero(eval_point), ws.local_data, basis, mon, k,
+                grad_Lφ_x, grad_Lφ_xi, ∂Lφ_∂ε_fn,
             )
 
             for (local_idx, global_idx) in enumerate(neighbors)
@@ -164,3 +154,74 @@ function run_build_weights_pullback(
 
     return Δdata, Δeval, Δε_acc
 end
+
+# ============================================================================
+# Pullback of operator evaluation
+# ============================================================================
+
+"""
+    _eval_pullback!(Δx, ℒ, W, Δy)
+
+Accumulate the input cotangent of `y = _eval_op(op, x)` into `Δx`, where `W` is the
+operator's weights. Mirrors the evaluation methods one for one.
+"""
+_eval_pullback!(Δx, ℒ::AbstractOperator{0}, W, Δy) = accumulate_eval_pullback!(Δx, W, Δy)
+
+function _eval_pullback!(Δx, ::AbstractOperator{1}, W::Tuple, Δy)
+    for idx in CartesianIndices(Base.tail(size(Δx))), d in eachindex(W)
+        accumulate_eval_pullback!(view(Δx, :, idx), W[d], view(Δy, :, idx, d))
+    end
+    return Δx
+end
+
+function _eval_pullback!(Δx, ::AbstractOperator{2}, W::Tuple, Δy)
+    D = size(Δy, ndims(Δy))
+    for idx in CartesianIndices(Base.tail(size(Δx))), k in eachindex(W)
+        i, j = _kth_sym_pair(k, D)
+        Δ = view(Δy, :, idx, i, j)
+        # One weight matrix fills both symmetric entries, so it receives both cotangents
+        accumulate_eval_pullback!(
+            view(Δx, :, idx), W[k], i == j ? Δ : Δ .+ view(Δy, :, idx, j, i)
+        )
+    end
+    return Δx
+end
+
+function _eval_pullback!(Δx, ::Divergence, W::Tuple, Δy)
+    for d in eachindex(W)
+        accumulate_eval_pullback!(view(Δx, :, d), W[d], Δy)
+    end
+    return Δx
+end
+
+function _eval_pullback!(Δx, ::Curl{2}, W::Tuple, Δy)
+    accumulate_eval_pullback!(view(Δx, :, 2), W[1], Δy)
+    accumulate_eval_pullback!(view(Δx, :, 1), W[2], -Δy)
+    return Δx
+end
+
+function _eval_pullback!(Δx, ::Curl{3}, W::Tuple, Δy)
+    # y_c = ∂_a x_b - ∂_b x_a for cyclic (a, b, c)
+    for (a, b, c) in ((2, 3, 1), (3, 1, 2), (1, 2, 3))
+        Δ = view(Δy, :, c)
+        accumulate_eval_pullback!(view(Δx, :, b), W[a], Δ)
+        accumulate_eval_pullback!(view(Δx, :, a), W[b], -Δ)
+    end
+    return Δx
+end
+
+# y_ij = ½(∂_j x_i ± ∂_i x_j)
+_eval_pullback!(Δx, ::StrainRate, W::Tuple, Δy) = _rate_pullback!(Δx, W, Δy, 1)
+_eval_pullback!(Δx, ::RotationRate, W::Tuple, Δy) = _rate_pullback!(Δx, W, Δy, -1)
+function _rate_pullback!(Δx, W, Δy, sign)
+    half = eltype(Δy)(0.5)
+    for i in eachindex(W), j in eachindex(W)
+        Δ = half .* (view(Δy, :, i, j) .+ sign .* view(Δy, :, j, i))
+        accumulate_eval_pullback!(view(Δx, :, i), W[j], Δ)
+    end
+    return Δx
+end
+
+# Compositions evaluate through the contraction of their leading term
+_eval_pullback!(Δx, ℒ::Union{ScaledOperator{0}, SumOperator{0}}, W::Tuple, Δy) =
+    _eval_pullback!(Δx, _leading_op(ℒ), W, Δy)
