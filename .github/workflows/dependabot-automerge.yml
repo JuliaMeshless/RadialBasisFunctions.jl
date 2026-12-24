@@ -16,6 +16,7 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # --auto only waits for checks that branch protection marks as required ("CI passed").
       - name: Enable auto-merge
         run: gh pr merge --auto --squash "$PR_URL"
         env:

@@ -12,7 +12,11 @@ updates:
 
   # Keep Julia dependencies up to date
   - package-ecosystem: "julia"
-    directory: "/"
+    directories:
+      - "/"
+      - "/test"
+      - "/docs"
+      - "/benchmark"
     schedule:
       interval: "weekly"
     groups:
