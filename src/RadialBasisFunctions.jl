@@ -114,6 +114,14 @@ include("operators/operator_traits.jl")
 export output_rank, requires_vector_input, is_symmetric, is_antisymmetric
 export is_self_adjoint, derivative_order
 
+include("rbf_layer.jl")
+export RBFLayer
+
+function __init__()
+    Base.Experimental.register_error_hint(_rbf_layer_hint, MethodError)
+    return nothing
+end
+
 # Some consts and aliases
 const Δ = ∇² # some people like this notation for the Laplacian
 # max guards Float16, where T(1e-16) underflows to zero

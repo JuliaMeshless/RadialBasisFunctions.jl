@@ -27,6 +27,8 @@ Breaking release: operator weights moved from `SparseMatrixCSC` to stencil-wise 
 - **Mismatched operands and arguments throw.** Built operators with different evaluation points or bases no longer combine silently; vector-field operators reject a field with the wrong number of components; `k` and `adjl` may not disagree.
 - `eltype` of a multi-component operator is its number type, and `size` is defined only for operators backed by one matrix.
 
+- **`RBFLayer` is exported and takes a basis instance.** `RBFLayer(2, 50, 1; basis = IMQ(3.0))` replaces `basis_type = IMQ, init_shape = 3.0`, and `Base.get_extension` is no longer needed. Any basis with a method on squared distances works, and the layer can be differentiated by backends that reject mutation, such as Zygote.
+
 ### Fixed
 
 - **Silently wrong AD gradients through weight construction**: second-order `Partial` used the gradient of the first derivative, and evaluation-point gradients were wrong for `poly_deg ≥ 3`. Both now match finite differences for every built-in basis.
