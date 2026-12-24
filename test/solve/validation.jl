@@ -23,8 +23,13 @@ end
     line = [SVector(t, 0.37t + 0.1) for t in range(0, 1; length = 30)]
     @test_throws StencilError laplacian(line)
 
+    for _ in 1:20
+        y = rand(rng, SVector{2, Float64}, 100)
+        y[2] = y[1] + SVector(1.0e-15, 0.0)
+        @test_throws StencilError laplacian(y)
+    end
     x = rand(rng, SVector{2, Float64}, 200)
-    x[2] = x[1] + SVector(1.0e-15, 0.0)
+    x[2] = x[1]
     err = try
         laplacian(x)
     catch e

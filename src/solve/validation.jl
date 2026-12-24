@@ -40,6 +40,25 @@ function _check_stencil_size(k::Integer, dim::Integer, poly_deg::Integer)
 end
 
 """
+    _has_coincident_points(data) -> Bool
+
+Whether two stencil points are the same to working precision, relative to the stencil's
+extent. Such a pair gets large opposite weights that cancel on polynomials, so the
+reproduction check alone can miss it, but amplify any difference between the two values.
+"""
+function _has_coincident_points(data::AbstractVector)
+    T = eltype(first(data))
+    nearest, farthest = typemax(T), zero(T)
+    @inbounds for j in eachindex(data), i in 1:(j - 1)
+        d² = sqeuclidean(data[i], data[j])
+        nearest, farthest = min(nearest, d²), max(farthest, d²)
+    end
+    return nearest <= cbrt(eps(T))^4 * farthest  # distance ratio eps^(2/3)
+end
+# Boundary nodes with different conditions may share a location (corners)
+_has_coincident_points(::HermiteStencilData) = false
+
+"""
     ReproductionCheck{T}(nmon, num_ops)
 
 Scratch for [`_reproduces_polynomials!`](@ref).
@@ -67,6 +86,7 @@ function _reproduces_polynomials!(check::ReproductionCheck{T}, λ, b, data, mon,
     (; p, scale, applied) = check
     nmon = length(p)
     all(isfinite, λ) || return false
+    _has_coincident_points(data) && return false
     fill!(scale, zero(T))
     fill!(applied, zero(T))
     for i in 1:k
