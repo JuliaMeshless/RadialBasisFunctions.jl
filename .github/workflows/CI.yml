@@ -10,13 +10,9 @@ on:
             - ".github/workflows/CompatHelper.yml"
             - ".github/workflows/TagBot.yml"
             - "docs/**"
+    # No paths-ignore here: "CI passed" is a required check, and a skipped workflow would
+    # leave docs-only pull requests waiting on it forever.
     pull_request:
-        paths-ignore:
-            - "LICENSE.md"
-            - "README.md"
-            - ".github/workflows/CompatHelper.yml"
-            - ".github/workflows/TagBot.yml"
-            - "docs/**"
     workflow_dispatch:
 
 concurrency:
@@ -62,3 +58,14 @@ jobs:
                   files: lcov.info
               env:
                   CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+    # The single check branch protection requires, so the matrix can change without
+    # editing repository settings.
+    ci-passed:
+        name: CI passed
+        if: always()
+        needs: test
+        runs-on: ubuntu-latest
+        steps:
+            - name: Require every test job to have succeeded
+              run: test "${{ needs.test.result }}" = "success"
