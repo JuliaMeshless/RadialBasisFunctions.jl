@@ -110,10 +110,10 @@ end
     Δx = randn(rng, n_data)
     @test RBF.accumulate_eval_pullback!(copy(Δx), S, v) ≈ Δx .+ S' * v
 
-    # A sparse input must still produce a DENSE product (destination keyed off the
-    # weights' backing array, not the input)
+    # A sparse input goes through CSC: the threaded apply must never write into a
+    # destination whose structure changes as it is filled
     Ssq = sparse(randn(rng, n_data, 3))
-    @test W * Ssq isa Matrix
+    @test W * Ssq isa SparseMatrixCSC
     @test W * Ssq ≈ Matrix(W) * Matrix(Ssq)
 end
 
@@ -311,4 +311,54 @@ end
         hermite = (is_boundary = is_b, bc = bcs, normals = bnormals),
         eval_points = grid[1:10],
     )
+end
+
+@testset "general matrix operations stay sparse" begin
+    # The AbstractMatrix fallbacks give right answers in dense N×N storage, so the type is
+    # the point of these tests
+    pts = rand(MersenneTwister(21), SVector{2, Float64}, 150)
+    W = weights(laplacian(pts))
+    S = sprand(MersenneTwister(22), 150, 150, 0.03)
+    M, MS = Matrix(W), Matrix(S)
+    D = Diagonal(range(1, 2; length = 150))
+    cases = (
+        "[W S; S W]" => ([W S; S W], [M MS; MS M]),
+        "[S W]" => ([S W], [MS M]),
+        "[W; W]" => ([W; W], [M; M]),
+        "W .* 2" => (W .* 2, 2M),
+        "I - W / 10" => (I - W / 10, I - M / 10),
+        "W + I" => (W + I, M + I),
+        "W[1:3, :]" => (W[1:3, :], M[1:3, :]),
+        "W * W" => (W * W, M * M),
+        "S * W" => (S * W, MS * M),
+        "W * S" => (W * S, M * MS),
+        "W' * W" => (W' * W, M' * M),
+        "W' * D" => (W' * D, M' * D),
+    )
+    @testset "$name" for (name, (result, expected)) in cases
+        @test result isa SparseMatrixCSC
+        @test result ≈ expected
+    end
+    @test W * D isa StencilWeights
+    @test nnz(W) == nnz(sparse(W))
+    @test findnz(W) == findnz(sparse(W))
+end
+
+@testset "transpose of complex weights is not the adjoint" begin
+    pts = rand(MersenneTwister(23), SVector{2, Float64}, 60)
+    W = weights(laplacian(pts))
+    vals = complex.(parent(W), reverse(parent(W)))
+    Wc = StencilWeights(RBF.EllSparse.with_values(W.ell, vals))
+    X = rand(MersenneTwister(24), ComplexF64, 60, 2)
+    @test transpose(Wc) * X[:, 1] ≈ transpose(Matrix(Wc)) * X[:, 1]
+    @test mul!(similar(X), transpose(Wc), X) ≈ transpose(Matrix(Wc)) * X
+    # Same length, wrong orientation
+    @test_throws DimensionMismatch RBF.EllSparse.with_values(W.ell, permutedims(parent(W)))
+end
+
+@testset "fields of static vectors" begin
+    pts = rand(MersenneTwister(25), SVector{2, Float64}, 60)
+    lap = laplacian(pts)
+    u = sin.(first.(pts))
+    @test lap(map(a -> SVector(a, 2a), u)) ≈ map(a -> SVector(a, 2a), lap(u))
 end

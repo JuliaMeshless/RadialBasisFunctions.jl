@@ -47,6 +47,9 @@ Breaking release: operator weights moved from `SparseMatrixCSC` to stencil-wise 
 - `poly_deg = -1` works, as documented.
 - `PHS(-1)` no longer builds a `PHS7`; `IMQ` and `Gaussian` validate `poly_deg` and reject non-finite `ε`.
 
+- Block assembly (`[A B; B A]`), broadcasting, `± I`, range indexing and matrix products of `StencilWeights` return sparse matrices instead of dense `N × N` ones, and `findnz` and `nnz` work.
+- Operators apply to vectors of static vectors again, and `transpose(W)` of complex weights is no longer the adjoint.
+
 ### Performance
 
 - Weight construction reuses its solver workspaces, and neighbor search is multithreaded.
@@ -54,7 +57,7 @@ Breaking release: operator weights moved from `SparseMatrixCSC` to stencil-wise 
 ### Added
 
 - `op * x`, `size(op, d)`, `op'` and `transpose(op)`.
-- `StencilWeights` ELL weight storage with a row-parallel apply kernel — `Threads.@threads` + SIMD on CPU (with a serial fast path below ~4k rows), a KernelAbstractions kernel on GPU backends — plus a deterministic transpose-map adjoint apply (`W' * x` gathers through a precomputed `EllTransposeMap`; no atomics, GPU-capable, also the AD pullback path), `Matrix`/`sparse` conversions, stencil-preserving algebra (`+`, `-`, scalar scaling, `Diagonal *`; mixing with sparse matrices stays sparse), and `Adapt` support that moves the value, index, and transpose-map arrays to the device — shared once across gradient-family components — so `cu(op)` evaluation now genuinely runs on the GPU (weight *building* remains CPU-only, [#88]).
+- `StencilWeights` ELL weight storage with a row-parallel apply kernel — `Threads.@threads` + SIMD on CPU (with a serial fast path below ~4k rows), a KernelAbstractions kernel on GPU backends — plus a deterministic transpose-map adjoint apply (`W' * x` gathers through a precomputed `EllSparse.TransposeMap`; no atomics, GPU-capable, also the AD pullback path), `Matrix`/`sparse` conversions, stencil-preserving algebra (`+`, `-`, scalar scaling, `Diagonal *`; mixing with sparse matrices stays sparse), and `Adapt` support that moves the value, index, and transpose-map arrays to the device — shared once across gradient-family components — so `cu(op)` evaluation now genuinely runs on the GPU (weight *building* remains CPU-only, [#88]).
 - `sparse(op)` / `SparseMatrixCSC(op)` interop conversions. Dirichlet identity rows convert back to single-entry rows exactly as the old storage stored them.
 - Benchmarks: a `Laplacian` group comparing the ELL apply kernel against the former CSC matvec.
 

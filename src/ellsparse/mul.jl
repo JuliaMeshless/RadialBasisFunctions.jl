@@ -172,12 +172,17 @@ end
 # Destinations are keyed off the values' backing array, not the input: this keeps them
 # dense (a sparse input must not produce a sparse destination for the threaded kernel to
 # race on structural setindex!) and on the matrix's device.
+# From the product, not promote_type: fields may hold static vectors, which do not promote
+# with the scalar weights
+_product_eltype(::Type{T}, ::Type{S}) where {T, S} =
+    typeof(zero(T) * zero(S) + zero(T) * zero(S))
+
 function Base.:*(A::SellMatrix, x::AbstractVector)
-    T = promote_type(eltype(A), eltype(x))
+    T = _product_eltype(eltype(A), eltype(x))
     return LinearAlgebra.mul!(similar(A.vals, T, size(A, 1)), A, x)
 end
 
 function Base.:*(A::SellMatrix, X::AbstractMatrix)
-    T = promote_type(eltype(A), eltype(X))
+    T = _product_eltype(eltype(A), eltype(X))
     return LinearAlgebra.mul!(similar(A.vals, T, size(A, 1), size(X, 2)), A, X)
 end
