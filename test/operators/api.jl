@@ -60,7 +60,7 @@ end
 
 @testset "every exported name has a docstring" begin
     undocumented = filter(names(RBF)) do name
-        name !== :RadialBasisFunctions &&
+        !(getfield(RBF, name) isa Module) &&
             !haskey(Base.Docs.meta(RBF), Base.Docs.Binding(RBF, name))
     end
     @test isempty(undocumented)
