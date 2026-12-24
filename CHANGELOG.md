@@ -29,6 +29,10 @@ Breaking release: operator weights moved from `SparseMatrixCSC` to stencil-wise 
 
 ### Fixed
 
+- **Silently wrong AD gradients through weight construction**: second-order `Partial` used the gradient of the first derivative, and evaluation-point gradients were wrong for `poly_deg ≥ 3`. Both now match finite differences for every built-in basis.
+- A NaN loss gives NaN gradients instead of zeros, and AD through a stale operator rebuilds it first.
+- Reverse mode covers evaluation of every operator (`hessian`, `divergence`, `curl`, `strain_rate`, `rotation_rate` and matrix-valued fields used to throw), reverse Jacobians, `Interpolator` evaluation at an `SVector`, and weight construction with only some of the points active.
+- Differentiating weight construction for an unsupported operator throws an error that says so.
 - `Directional` and `VirtualPartial` compose with other operators, symbolically and when built, and survive `update_weights!`.
 - Per-point directions work with `eval_points`: one direction per evaluation point.
 - User-defined operators no longer need undocumented methods to be displayed.

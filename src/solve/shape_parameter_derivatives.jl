@@ -135,9 +135,37 @@ function ∂Partial_φ_∂ε(basis::IMQ, dim::Int, x, xi)
 end
 
 # =============================================================================
+# Second partial derivatives: ∂²φ/∂x_dim² = f₁ + Δ_dim² f₂ (see radial_derivatives.jl)
+# =============================================================================
+
+"""
+    ∂SecondPartial_φ_∂ε(basis, dim, x, xi)
+
+Derivative of `∂²φ/∂x_dim²` w.r.t. the shape parameter ε.
+"""
+function ∂SecondPartial_φ_∂ε(basis::Gaussian, dim::Int, x, xi)
+    ε = basis.ε
+    r² = sqeuclidean(x, xi)
+    φ = exp(-ε^2 * r²)
+    ∂f₁ = 4 * ε * (ε^2 * r² - 1) * φ
+    ∂f₂ = 8 * ε^3 * (2 - ε^2 * r²) * φ
+    return ∂f₁ + (x[dim] - xi[dim])^2 * ∂f₂
+end
+
+function ∂SecondPartial_φ_∂ε(basis::IMQ, dim::Int, x, xi)
+    ε = basis.ε
+    r² = sqeuclidean(x, xi)
+    s = ε^2 * r² + 1
+    ∂f₁ = -2 * ε / sqrt(s^3) + 3 * ε^3 * r² / sqrt(s^5)
+    ∂f₂ = 12 * ε^3 / sqrt(s^5) - 15 * ε^5 * r² / sqrt(s^7)
+    return ∂f₁ + (x[dim] - xi[dim])^2 * ∂f₂
+end
+
+# =============================================================================
 # PHS basis: no shape parameter, gradients are zero
 # =============================================================================
 
 ∂φ_∂ε(::AbstractPHS, x, xi) = zero(eltype(x))
 ∂Laplacian_φ_∂ε(::AbstractPHS, x, xi) = zero(eltype(x))
 ∂Partial_φ_∂ε(::AbstractPHS, ::Int, x, xi) = zero(eltype(x))
+∂SecondPartial_φ_∂ε(::AbstractPHS, ::Int, x, xi) = zero(eltype(x))
