@@ -269,7 +269,7 @@ end
 
 @testset "per-point directions follow the evaluation points" begin
     targets = map(p -> 0.1 .+ 0.8 .* p, pts[1:20])
-    dirs = map(p -> SVector(p[2], -p[1]), targets)
+    dirs = map(p -> SVector(p[2], 1 - p[1]), targets)
     op = normal_derivative(pts, dirs; eval_points = targets)
     ∇q = gradient(pts; eval_points = targets)(quadratic.(pts))
     n = map(d -> d / hypot(d...), dirs)
