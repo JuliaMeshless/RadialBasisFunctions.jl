@@ -71,7 +71,12 @@ end
 custom(ℒ::Function, data::AbstractVector; kw...) = custom(data, ℒ; kw...)
 
 # Accept AbstractOperator directly (from operator algebra or @operator macro)
-custom(data::AbstractVector, op::AbstractOperator; kw...) = RadialBasisOperator(op, data; kw...)
+function custom(data::AbstractVector, op::AbstractOperator; rank::Int = output_rank(op), kw...)
+    rank == output_rank(op) || throw(
+        ArgumentError("$(print_op(op)) has rank $(output_rank(op)); rank = $rank cannot override it")
+    )
+    return RadialBasisOperator(op, data; kw...)
+end
 
 # Positional basis
 custom(data::AbstractVector, ℒ, basis::AbstractRadialBasis; kw...) =

@@ -39,6 +39,7 @@ struct Doubled end
         RBF.∂(b, 1)
     end
     @test op(u) ≈ partial(x, 1, 1)(u)
+    @test_throws "cannot override" custom(x, Laplacian(); rank = 1)
     @test custom(x, Doubled())(u) ≈ 2 .* laplacian(x)(u)
 end
 
