@@ -15,7 +15,7 @@ responds most strongly to inputs near that center, decaying smoothly with distan
 
 $$\text{ReLU}(x) = \max(0,\, w^\top x + b) \qquad\text{(global half-space)}$$
 
-$$\phi(x) = \phi\!\bigl(\lVert x - c \rVert / \varepsilon\bigr) \qquad\text{(local, centered at } c\text{)}$$
+$$\phi(x) = \phi\!\bigl(\varepsilon \lVert x - c \rVert\bigr) \qquad\text{(local, centered at } c\text{)}$$
 
 This locality is particularly valuable for physics-informed neural networks (PINNs).
 Shouwei Li et al. (2024) introduced **PIRBN** (Physics-Informed Radial Basis
@@ -50,7 +50,6 @@ RBF activations inherit mathematical properties that standard activations lack:
 | Smoothness | $C^\infty$ (Gaussian, IMQ) | $C^0$ (ReLU), $C^\infty$ (tanh) |
 | Locality | Each neuron covers a region | Every neuron responds globally |
 | Interpolation guarantee | Exact with enough centers | No guarantee |
-| Polynomial reproduction | Built-in via augmentation | Learned only |
 | Known convergence rates | Yes (scattered data theory) | No |
 | Interpretable parameters | Centers, shape params | Opaque weights |
 
@@ -79,7 +78,8 @@ $$\varepsilon = \text{softplus}(\hat{\varepsilon}) = \log(1 + e^{\hat{\varepsilo
 
 **Initialization matters.** Starting with $\varepsilon$ too large (narrow peaks)
 makes gradients vanish; too small (flat plateaus) makes all centers
-indistinguishable. The default `init_shape=1.0` is a conservative choice; when
+indistinguishable. The initial value is the `ε` of the basis you pass, so `basis = Gaussian(3.0)`
+starts every center at 3. The default of 1 is a conservative choice; when
 the data has a known length scale, a value near the inverse of the typical
 center spacing trains faster and gives the plots below their locality.
 
@@ -100,10 +100,6 @@ using RadialBasisFunctions
 using Lux, Optimisers, DifferentiationInterface, Mooncake
 using Random, Statistics
 using CairoMakie
-
-const RBFLayer = Base.get_extension(
-    RadialBasisFunctions, :RadialBasisFunctionsLuxCoreExt
-).RBFLayer
 
 rng = Random.MersenneTwister(0)
 
@@ -134,9 +130,8 @@ init_centers_grid(rng, in_dims, num_centers) =
     reshape(collect(Float32, range(-1, 1; length=num_centers)), in_dims, num_centers)
 
 rbf_model = Chain(RBFLayer(1, num_centers, 1;
-    basis_type=Gaussian,
-    init_centers=init_centers_grid,
-    init_shape=3.0))
+    basis=Gaussian(3.0),
+    init_centers=init_centers_grid))
 
 mlp_model = Chain(Dense(1 => num_centers, relu), Dense(num_centers => 1))
 
@@ -148,6 +143,8 @@ println("MLP parameters: ", Lux.parameterlength(mlp_model))
 ```
 
 ### Training
+
+`RBFLayer` is ordinary array code, so unlike the operators it works with any Lux-compatible AD backend. This example uses Mooncake.
 
 A shared training loop keeps things comparable. Both models are trained with
 Adam for 1000 epochs on MSE loss.
