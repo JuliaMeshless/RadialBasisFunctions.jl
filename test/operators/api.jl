@@ -60,7 +60,8 @@ end
 
 @testset "every exported name has a docstring" begin
     undocumented = filter(names(RBF)) do name
-        name !== :RadialBasisFunctions && !Base.Docs.hasdoc(RBF, name)
+        name !== :RadialBasisFunctions &&
+            !haskey(Base.Docs.meta(RBF), Base.Docs.Binding(RBF, name))
     end
     @test isempty(undocumented)
 end
